@@ -1,171 +1,98 @@
-# nix
+# Nix configuration
 
-nix-darwin + home-manager config for `danylo-mbp`, plus a standalone
-home-manager config reusable on any Linux box (VPS or otherwise) that just
-has Nix installed. This is the single source of truth for installed
-packages, Homebrew taps/casks, a few macOS system defaults, and — replacing
-what GNU Stow used to do — the symlinks that put the dotfiles in this repo
-into `$HOME`.
+`nix-darwin` configures `danylo-mbp`; standalone Home Manager installs the
+shared CLI packages for any user on Linux. Nix owns packages and macOS
+settings. [chezmoi](https://www.chezmoi.io/) owns the files in `home/`, with
+`~/dotfiles` as its source directory. The bootstrap script initializes chezmoi
+after the first Nix switch.
 
-## Layout
+## Targets
 
-```
-flake.nix               inputs: nixpkgs, nix-darwin, home-manager
-                          outputs: darwinConfigurations.danylo-mbp (macOS)
-                                   homeConfigurations.vps@<arch>-linux (VPS, any user)
-darwin/
-  configuration.nix      top-level system config (hostname, nix.enable=false, imports)
-  packages.nix            environment.systemPackages: pulls in shared/cli-packages.nix
-  homebrew.nix             nix-darwin's `homebrew` block: taps/brews/casks, cleanup="none"
-  macos.nix                a few system.defaults + Touch ID for sudo
-home/
-  home.nix                 home-manager entry point (macOS)
-  home-linux.nix            home-manager entry point for a standalone Linux/VPS box
-  dotfiles.nix              home.file / xdg.configFile symlinks into ~/dotfiles
-                             (path derived from home.homeDirectory, so it's the
-                             same module on macOS and Linux)
-shared/
-  cli-packages.nix          the portable CLI/dev tool list, shared by darwin/
-                             packages.nix (system packages) and home-linux.nix
-                             (home.packages)
-```
+| Target | Command from repository root |
+| --- | --- |
+| First macOS switch | `make darwin-bootstrap` |
+| Later macOS switches | `make darwin-switch` |
+| macOS build only | `make darwin-build` |
+| Linux switch | `make vps-switch` |
+| Linux build only | `make vps-build` |
+| Nix activation only (current OS) | `make nix-install` |
+| macOS Nix activation only | `make darwin-nix-switch` |
+| Linux Nix activation only | `make vps-nix-switch` |
+| Dotfiles only | `make dotfiles-apply` |
 
-Dotfile *content* (zsh, nvim, tmux, git, vim, starship) is **not** managed
-declaratively here — it's the same self-installing setup as before (oh-my-zsh,
-NvChad, amix/vimrc, a git-clone-based zsh plugin loader). This config only
-symlinks those files into place and installs the packages they need. That's
-also why the VPS config is plain home-manager rather than full NixOS: it only
-needs to manage a user's packages + dotfiles, not the machine.
+For first installation without applying dotfiles, run
+`./scripts/bootstrap.sh --nix-only`. On Linux this also skips Homebrew and plugins.
+macOS retains the existing nix-darwin system settings and Homebrew activation.
+Neovim plugins install at first launch; `make nvim-plugins-install` installs them
+explicitly in advance.
 
-## Prerequisites
+`make bootstrap` also installs Nix and clones the repo if necessary. On macOS,
+Nix is expected to use the Determinate Systems installer; `nix.enable = false`
+keeps nix-darwin from replacing its daemon configuration. On Linux, the
+standalone Home Manager target reads `$USER` and `$HOME`, so it requires
+`--impure`. The script supplies that flag and handles containers without
+systemd by starting `nix-daemon` only when the existing store is inaccessible.
 
-Nix itself is expected to already be installed (this machine uses the
-[Determinate Systems installer](https://github.com/DeterminateSystems/nix-installer)
-— that's why `darwin/configuration.nix` sets `nix.enable = false;`, so
-nix-darwin doesn't fight it for control of the daemon/`nix.conf`). If Nix isn't
-installed yet:
+After a switch, `chezmoi diff`, `chezmoi status`, and `chezmoi apply` use this
+checkout. The repository's `.chezmoiroot` selects `home/` as the source state;
+chezmoi's local config records the checkout path. Do not place machine-local
+Git identities or installed plugins in `home/`.
 
-```bash
-curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | sh -s -- install
-```
+The Ubuntu devcontainer runs `scripts/bootstrap.sh` after creation and mounts
+the checkout at `/home/vscode/dotfiles`. CI builds slim/core on both Linux
+architectures; Apple Silicon builds core/full. It also checks a chezmoi apply
+in an isolated destination.
 
-## First-time install
+## Profiles
 
-nix-darwin itself isn't installed yet on a fresh machine, so bootstrap it
-directly from the flake:
+Linux accepts `slim|core` and defaults to `slim`; macOS accepts `core|full`
+and defaults to `core`. `full` uses `danylo-mbp-full`.
+Core contains the current CLI tools, Neovim/NvChad, Git LFS and Devbox;
+full adds credential and build tools through Nix; macOS Homebrew owns
+standalone runtimes and Neovim/tmux/Starship. Linux core keeps those three in Nix.
+`danylo-mbp` (core/full) installs Codex and Claude Code (`latest` channel) through
+Homebrew. Linux profiles omit both; automatic updates remain deferred.
 
-```bash
-git clone git@github.com:dvdovenko/dotfiles.git ~/dotfiles
-cd ~/dotfiles
-nix run nix-darwin -- switch --flake ~/dotfiles/nix
-```
+| Linux profile | Targets |
+| --- | --- |
+| `slim` | `vps@x86_64-linux-slim`, `vps@aarch64-linux-slim` |
+| `core` | `vps@x86_64-linux`, `vps@aarch64-linux` (existing names) |
 
-This will prompt for `sudo`, install `darwin-rebuild`, and activate the
-config — installing the Nix packages, applying Homebrew taps/casks
-(`cleanup = "none"`, so nothing already installed gets removed), the macOS
-defaults, and symlinking the dotfiles. Equivalent shortcut: `make
-darwin-bootstrap` (from the repo root), or see `scripts/bootstrap.sh`
-below for a one-liner that also installs Nix itself if it's missing.
+`slim` installs exactly:
 
-## Updating
-
-```bash
-cd ~/dotfiles
-git pull
-darwin-rebuild switch --flake ~/dotfiles/nix
+```nix
+gitMinimal openssh curl less
+zsh tmux starship chezmoi coreutils gnumake gnused nano
+ripgrep fd fzf jq
 ```
 
-Or `make darwin-switch` from the repo root.
+`slim` disables the Home Manager CLI/manuals, generic Linux integration,
+and user service management. Core retains generic Linux integration with GPU
+and MIME setup disabled. All profiles retain the same locked inputs;
+launchers use `--inputs-from ./nix`. Linux core bootstrap installs Linuxbrew and the Brewfile packages; slim and
+Linux `--nix-only` skip Homebrew.
+Use `make vps-build DOTFILES_PROFILE=core` to build the existing core target;
+`make vps-build` builds slim. Unsupported profiles are rejected before activation.
 
-## Notes
+Run `bash scripts/check-shell.sh` for isolated startup validation.
+Run `make check-profiles` to check profile selection without activation.
+Run `bash scripts/check-profiles.sh --nix` to also evaluate package boundaries
+on both Linux architectures and Apple Silicon.
+For a fresh-host transfer trace, record network receive bytes before and after
+Nix installation, flake/launcher fetches, package activation, and explicit plugin
+installation separately. `nix build --dry-run` reports package downloads and
+unpacked store size only; it does not measure the other stages. No fresh VPS
+transfer trace has been verified by these repository checks.
 
-- `homebrew.brews`/`homebrew.casks` mirror this machine's actual `brew leaves`
-  / `brew list --cask` output at the time this was written — add to them as
-  you `brew install` new things you want reproducible.
-- To try a change without touching the running system: `darwin-rebuild build
-  --flake ~/dotfiles/nix` (builds only, no activation).
+## Disk measurements
 
-## VPS / any Linux box (any user)
+Compare runtime closures after builds with `nix path-info --recursive --closure-size`
+on each output, or `nix path-info --json --recursive <output>` and sum `narSize`.
+The package dry run in the approved slim plan reported **622.8 MiB unpacked /
+175.7 MiB download**; this is not the size of the complete Home Manager generation
+or total `/nix/store`. Download estimates also depend on existing cached paths.
 
-No NixOS or root required — this uses standalone home-manager, which only
-touches the invoking user's home directory. The `vps@<arch>-linux` target
-reads `$USER`/`$HOME` at build time (see `flake.nix`), so the same target
-works for any user — it's not tied to a specific username. This needs
-`--impure` since reading the environment isn't a pure flake evaluation.
-
-If Nix isn't installed yet:
-
-```bash
-curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | sh -s -- install --no-confirm
-```
-
-Then, as whichever user should own the dotfiles:
-
-```bash
-git clone git@github.com:dvdovenko/dotfiles.git ~/dotfiles
-nix run --extra-experimental-features "nix-command flakes" \
-  home-manager -- switch --flake ~/dotfiles/nix#vps@x86_64-linux --impure
-```
-
-Use `vps@aarch64-linux` instead on an ARM VPS/Apple Silicon devcontainer.
-After the first switch, `home-manager` itself is on `$PATH`, so later
-updates are just:
-
-```bash
-cd ~/dotfiles && git pull
-home-manager switch --flake ~/dotfiles/nix#vps@x86_64-linux --impure
-```
-
-Or, from the repo root, `make vps-switch` / `make vps-build` (build-only)
-auto-detect the arch via `uname -m`.
-
-This installs the same portable CLI toolchain as the Mac
-(`shared/cli-packages.nix`: git, ripgrep, fzf, bat, eza, tmux, neovim,
-starship, go, node/fnm, rustup, ...) and symlinks the same dotfiles
-(`.zshenv`, `.gitconfig`, `.config/{zsh,nvim,tmux,vim,git}`,
-`starship.toml`) — no Homebrew, no macOS defaults, since neither applies.
-
-## One-liner bootstrap (any OS, Nix included)
-
-`scripts/bootstrap.sh` installs Nix if it's missing, clones (or
-fast-forward pulls) the repo, then activates the right target for the
-current OS/arch — nix-darwin on macOS, `vps@<arch>-linux` home-manager
-everywhere else. Useful for a brand new VPS, a devcontainer, or an OrbStack
-Linux VM you're using to test a change before touching a real machine:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/dvdovenko/dotfiles/main/scripts/bootstrap.sh | bash
-```
-
-Already cloned locally: `./scripts/bootstrap.sh` or `make bootstrap`.
-`DOTFILES_REPO` is safe to override; `DOTFILES_DIR` isn't really — `home/dotfiles.nix`
-derives the symlink source from `home.homeDirectory` (always `$HOME/dotfiles`),
-not from this variable, so pointing `DOTFILES_DIR` elsewhere activates
-"successfully" but leaves every symlink dangling. The script warns if it
-detects this.
-
-## Testing in a container (`.devcontainer/`)
-
-`.devcontainer/devcontainer.json` runs `scripts/bootstrap.sh` against
-a plain Ubuntu base image — open the repo in VS Code's Dev Containers
-extension, or `devcontainer up`, and it installs Nix + activates
-`vps@<arch>-linux` from scratch, same as a fresh VPS would. It bind-mounts
-the repo at `/home/vscode/dotfiles` specifically (not the tool's usual
-`/workspaces/<name>`) to satisfy the `$HOME/dotfiles` constraint above.
-
-Things that only broke inside a container (fixed in `bootstrap.sh`, so real
-VPS installs — which have systemd — aren't affected by the first two):
-
-- No systemd → the installer's default plan fails outright; needs
-  `--init none`, with `nix-daemon` then started by hand (absolute path,
-  since `sudo` resets `$PATH` and won't find it otherwise).
-- `$USER` isn't set by a bare `docker exec`/cron/some Ansible `become`
-  setups, but home-manager's own activation script requires it — now
-  exported defensively at the top of the script.
-
-## CI
-
-`.github/workflows/nix-checks.yml` builds `vps@x86_64-linux` and the darwin
-config, and evaluates `vps@aarch64-linux` (can't build cross-arch without a
-registered builder), on every push/PR touching `nix/**` — catches a broken
-module before it reaches a real machine.
+VPS activation and old-generation cleanup are separate operations. Before and after
+activation, record the active profile closure, total `/nix/store` usage, and retained
+generations. Do not infer store savings from a package dry run or delete generations
+as part of a build check.

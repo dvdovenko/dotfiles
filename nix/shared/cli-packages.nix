@@ -3,15 +3,29 @@
 # any standalone Linux/VPS home-manager config (home/home-linux.nix, as
 # home.packages). Keep this list to things that build the same way
 # everywhere — OS-specific or tap-only tools stay in darwin/homebrew.nix.
-{ pkgs }:
+{ pkgs, profile ? "core" }:
 
-with pkgs; [
-  # core dev tooling
+with pkgs; if profile == "slim" then [
+  gitMinimal openssh curl less
+  zsh tmux starship chezmoi coreutils gnumake gnused nano
+  ripgrep fd fzf jq
+] else [
+  # VPS/devcontainers: project runtimes come from Devbox.
   git
+  git-lfs
+  openssh
+  unzip
+  less
+  file
+  rtk
   gh
   curl
   delta
-  gnupg
+  watchman
+  tree
+  just
+  ncdu
+  htop
 
   # shell/CLI ergonomics
   ripgrep
@@ -20,38 +34,23 @@ with pkgs; [
   bat
   eza
   zoxide
-  tree
   jq
-  just
-  ncdu
-  tig
-  trash-cli
-  watchman
-  htop
+  lazygit
 
-  # editors / multiplexer / prompt
-  tmux
-  neovim
-  starship
+  chezmoi
 
-  # build essentials
+  # Commands used by bootstrap and this repository.
   coreutils
   gnumake
+  gnused
+  devbox
+
+] ++ lib.optionals stdenv.hostPlatform.isLinux [
+  # macOS owns these through Homebrew; Linux core must work without Brew.
+  tmux neovim starship
+] ++ lib.optionals (profile == "full") [
+  # Extra credentials and build tools; macOS runtimes live in Homebrew.
+  gnupg
   automake
   libtool
-  pkg-config
-
-  # languages / toolchains
-  go
-  fnm
-  nodejs
-  rustup
-  python311
-
-  # misc
-  pass
-  uv
-  pipx
-  sshpass
-  mkcert
 ]

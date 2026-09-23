@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
 # Bootstrap Nix + this dotfiles repo on a fresh box: installs Nix if it's
-# missing, clones (or updates) the repo, then activates the right flake
-# target for the current OS/arch. Idempotent — safe to re-run to pick up
-# updates.
+# missing, clones (or updates) the repo, installs Homebrew on macOS if missing,
+# activates the right flake target,
+# then applies the dotfiles with chezmoi. Idempotent on re-run.
 #
 # Remote, nothing cloned yet (VPS, devcontainer, OrbStack VM, ...):
 #   curl -fsSL https://raw.githubusercontent.com/dvdovenko/dotfiles/main/scripts/bootstrap.sh | bash
@@ -12,10 +12,21 @@
 #   ./scripts/bootstrap.sh
 #   make bootstrap
 #
-# Env overrides: DOTFILES_DIR (default ~/dotfiles — must stay ~/dotfiles,
-# see the check below), DOTFILES_REPO.
+# Env overrides: DOTFILES_DIR (default ~/dotfiles), DOTFILES_REPO,
+# DOTFILES_PROFILE (Linux: slim|core, macOS: core|full).
 
 set -euo pipefail
+
+nix_only=false
+case "${1:-}" in
+  '') ;;
+  --nix-only) nix_only=true ;;
+  *) echo 'Usage: bootstrap.sh [--nix-only]' >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then
+  echo 'Usage: bootstrap.sh [--nix-only]' >&2
+  exit 2
+fi
 
 # home-manager's own activation script (and our flake's builtins.getEnv
 # "USER") both expect $USER — a real login shell always has it, but a bare
@@ -31,18 +42,19 @@ fi
 DOTFILES_REPO="${DOTFILES_REPO:-https://github.com/dvdovenko/dotfiles.git}"
 DOTFILES_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
 
-# home/dotfiles.nix derives the symlink source from home.homeDirectory +
-# "/dotfiles", not from this script's DOTFILES_DIR — so an override that
-# doesn't land at exactly $HOME/dotfiles produces dangling symlinks after
-# activation succeeds (it won't error, so this is easy to miss).
-if [ "$DOTFILES_DIR" != "$HOME/dotfiles" ]; then
-  echo "==> WARNING: DOTFILES_DIR=$DOTFILES_DIR but the flake symlinks always" >&2
-  echo "    target \$HOME/dotfiles ($HOME/dotfiles). Activation will 'succeed'" >&2
-  echo "    but the symlinks it creates will dangle unless these match." >&2
-fi
-
 os="$(uname -s)"
 arch="$(uname -m)"
+case "$os" in
+  Linux) DOTFILES_PROFILE="${DOTFILES_PROFILE:-slim}"; supported_profiles='slim|core' ;;
+  Darwin) DOTFILES_PROFILE="${DOTFILES_PROFILE:-core}"; supported_profiles='core|full' ;;
+  *) echo "bootstrap: unsupported OS '$os'" >&2; exit 1 ;;
+esac
+case "$os:$DOTFILES_PROFILE" in
+  Linux:slim) profile_suffix=-slim ;;
+  Linux:core|Darwin:core) profile_suffix='' ;;
+  Darwin:full) profile_suffix=-full ;;
+  *) echo "bootstrap: $os supports only DOTFILES_PROFILE=$supported_profiles" >&2; exit 1 ;;
+esac
 
 case "$arch" in
   x86_64) vps_arch="x86_64" ;;
@@ -62,6 +74,15 @@ if [ "$os" = "Linux" ] && [ ! -d /run/systemd/system ]; then
   no_systemd=true
 fi
 
+source_nix() {
+  local profile
+  for profile in /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh "$HOME/.nix-profile/etc/profile.d/nix.sh"; do
+    # shellcheck disable=SC1090
+    [[ ! -e "$profile" ]] || . "$profile"
+  done
+}
+source_nix
+
 if ! command -v nix >/dev/null 2>&1; then
   echo "==> Nix not found, installing (Determinate Systems installer)"
   plan_args=()
@@ -75,20 +96,12 @@ else
   echo "==> Nix already installed ($(nix --version))"
 fi
 
-# Pick up the daemon profile in this non-login shell so `nix` is on PATH
-# for the rest of this script without needing a fresh shell.
-for profile in \
-  '/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh' \
-  "$HOME/.nix-profile/etc/profile.d/nix.sh"
-do
-  # shellcheck disable=SC1090
-  [ -e "$profile" ] && . "$profile"
-done
+source_nix
 
 # --init none means nothing starts nix-daemon for us (no systemd, no
 # launchd) — start it by hand if it isn't already up. Real VPS installs
 # use the default plan instead, where systemd owns this.
-if [ "$no_systemd" = true ] && [ ! -S /nix/var/nix/daemon-socket/socket ]; then
+if [ "$no_systemd" = true ] && ! nix --extra-experimental-features "nix-command flakes" store ping >/dev/null 2>&1; then
   echo "==> Starting nix-daemon manually (no systemd to supervise it)"
   # Absolute path, not just `nix-daemon`: sudo resets $PATH (secure_path),
   # which doesn't include the Nix profile's bin dir.
@@ -107,15 +120,30 @@ fi
 
 cd "$DOTFILES_DIR"
 
+# nix-darwin also owns declarative Homebrew packages on macOS.
+if [ "$os" = Darwin ]; then
+  bash "$DOTFILES_DIR/scripts/setup-homebrew.sh"
+fi
+
 if [ "$os" = "Darwin" ]; then
   # darwin/configuration.nix is tied to one specific machine (hostname +
   # username baked into flake.nix) — this only really applies on that Mac.
   echo "==> Activating nix-darwin config"
-  nix run nix-darwin -- switch --flake ./nix
+  sudo -H "$(command -v nix)" run --inputs-from "path:$DOTFILES_DIR/nix" \
+    nix-darwin -- switch --flake "path:$DOTFILES_DIR/nix#danylo-mbp${profile_suffix}"
 else
-  echo "==> Activating home-manager config (vps@${vps_arch}-linux)"
+  echo "==> Activating home-manager config (vps@${vps_arch}-linux${profile_suffix})"
   nix run --extra-experimental-features "nix-command flakes" \
-    home-manager -- switch --flake "./nix#vps@${vps_arch}-linux" --impure
+    --inputs-from "path:$DOTFILES_DIR/nix" home-manager -- switch --flake "./nix#vps@${vps_arch}-linux${profile_suffix}" --impure
+fi
+
+if [ "$os" = Linux ] && [ "$DOTFILES_PROFILE" = core ] && [ "$nix_only" = false ]; then
+  bash "$DOTFILES_DIR/scripts/setup-homebrew.sh" bundle
+fi
+
+if [ "$nix_only" = false ]; then
+  "$DOTFILES_DIR/scripts/apply-dotfiles.sh"
+  "$DOTFILES_DIR/scripts/install-plugins.sh"
 fi
 
 echo "==> Done."

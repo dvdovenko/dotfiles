@@ -1,0 +1,110 @@
+#!/bin/bash
+set -euo pipefail
+
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat >&2 <<'EOF'
+git secure-clone https://host/owner/repo.git [name]
+secure-shell name [command ...]
+secure-codex name
+secure-stop name
+EOF
+  exit 2
+}
+
+action=${0##*/}
+if [[ $action == git-secure-clone ]]; then
+  (( $# == 1 || $# == 2 )) || usage
+  url=$1
+  [[ $url =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*/[a-zA-Z0-9._/-]+$ ]] ||
+    fail 'Use an HTTPS repository URL without credentials, query or fragment.'
+  slug=${url%/}
+  slug=${slug##*/}
+  slug=${slug%.git}
+  project=${2-${slug//[._]/-}}
+else
+  (( $# >= 1 )) || usage
+  project=$1
+  shift
+  case "$action" in
+    secure-shell) ;;
+    secure-stop|secure-codex) (( $# == 0 )) || usage ;;
+    *) usage ;;
+  esac
+fi
+[[ $project =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,54}[a-zA-Z0-9])?$ ]] ||
+  fail 'Choose a name of 1–56 letters, digits or internal hyphens.'
+name=secure-$project
+workspace=/home/agent/workspace
+
+# Give every sbx invocation the same minimal host environment, including on resume.
+sbx_local() {
+  env -i HOME="$HOME" USER="$USER" PATH="$PATH" TERM="${TERM:-xterm-256color}" sbx --no-input "$@"
+}
+
+if [[ $action == secure-stop ]]; then
+  sbx_local stop "$name"
+  exit
+fi
+
+# A fixed socket overrides an absent SSH_AUTH_SOCK. Reject custom agent kits too.
+sbx_local settings ls --json | jq -e '
+  map({key, value}) | from_entries |
+  .["ssh.agentSocketPath"] == "" and .["kit.shortcuts.codex"] == "" and
+  .["proxy.integratedAuth"] == false
+' >/dev/null || fail 'Check sbx settings for a fixed SSH socket, custom Codex kit or integrated auth.'
+
+# The proxy can authenticate requests even when no raw key is in the guest.
+check_secrets() {
+  local metadata
+  metadata=$(sbx_local secret ls --json "$@")
+  jq -e '.custom_secrets == [] and .env_only_count == 0 and (.secrets | type == "array")' \
+    <<<"$metadata" >/dev/null || fail 'Unexpected sbx credentials. Review sbx secret ls.'
+  if ! jq -e '.secrets == []' <<<"$metadata" >/dev/null; then
+    sbx_local secret ls --json "$@" --service openai |
+      jq -e --argjson all "$metadata" '.secrets == $all.secrets' >/dev/null ||
+      fail 'Only OpenAI credentials are allowed. Review sbx secret ls.'
+  fi
+}
+check_secrets --global
+if [[ $action == git-secure-clone ]]; then
+  sbx_local create --name "$name" --skills off --static-mcp none --cpus 2 --memory 4g codex
+fi
+
+sbx_local inspect "$name" --json | jq -e --arg name "$name" --arg dir "$workspace" '
+  .name == $name and .agent == "codex" and .effective_working_dir == $dir and
+  .host_mounts == [] and .runtime_mounts == [] and
+  .mcp_mode == "static" and .mcp_servers == [] and
+  (.kits | length == 1 and (.[0] | startswith("docker.io/sbx/codex@sha256:")))
+' >/dev/null || fail "Expected a mountless Codex sandbox. Check sbx inspect $name."
+check_secrets --sandbox "$name"
+
+case "$action" in
+  git-secure-clone)
+    set -- env GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
+      git -c credential.helper= -c http.followRedirects=false clone --no-recurse-submodules -- "$url" repo
+    ;;
+  secure-shell)
+    workspace=$workspace/repo
+    if (( $# == 0 )); then set -- bash; fi
+    ;;
+  secure-codex)
+    workspace=$workspace/repo
+    set -- codex --sandbox workspace-write --ask-for-approval on-request
+    ;;
+esac
+
+tty_flag=
+if [[ $action != git-secure-clone && -t 0 && -t 1 ]]; then tty_flag=-it; fi
+sbx_local exec ${tty_flag:+"$tty_flag"} -w "$workspace" "$name" sh -c '
+  if [ -n "${SSH_AUTH_SOCK:-}" ]; then echo "Unexpected SSH forwarding" >&2; exit 1; fi
+  unset GH_TOKEN GITHUB_TOKEN
+  exec "$@"
+' sh "$@"
+if [[ $action == git-secure-clone ]]; then
+  printf 'Ready: secure-shell %s  |  secure-codex %s  |  secure-stop %s\n' "$project" "$project" "$project"
+fi

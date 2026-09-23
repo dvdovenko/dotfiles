@@ -4,38 +4,66 @@ on:
   push:
     paths:
       - "nix/**"
+      - "home/**"
+      - ".chezmoiroot"
+      - "scripts/**"
+      - "Brewfile"
+      - "Makefile"
       - ".github/workflows/nix-checks.yml"
   pull_request:
     paths:
       - "nix/**"
+      - "home/**"
+      - ".chezmoiroot"
+      - "scripts/**"
+      - "Brewfile"
+      - "Makefile"
+      - ".github/workflows/nix-checks.yml"
 
 jobs:
-  # Native build on a Linux runner: the one target that can actually be
-  # built (not just evaluated) without a remote/linux builder.
-  vps-x86_64-linux:
+  chezmoi:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check-homebrew.sh
+      - uses: DeterminateSystems/nix-installer-action@main
+      - run: bash scripts/check-profiles.sh --nix
+      - run: |
+          target="$(mktemp -d)"
+          nix shell --inputs-from ./nix nixpkgs#chezmoi -c chezmoi --source "$PWD" --destination "$target" apply
+          test -f "$target/.zshenv"
+          test -f "$target/.config/zsh/.zshrc"
+          test -f "$target/.config/zsh/.zprofile"
+          test -f "$target/.config/tmux/tmux.conf"
+          test -f "$target/.config/starship.toml"
+          bash scripts/check-secure-repo.sh "$target/.local/bin"
+
+  linux:
+    strategy:
+      matrix:
+        system: [x86_64-linux, aarch64-linux]
+        profile: [core, slim]
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
       - run: |
-          nix build --impure './nix#homeConfigurations."vps@x86_64-linux".activationPackage' --no-link
+          suffix=''
+          if [ '${{ matrix.profile }}' = slim ]; then suffix=-slim; fi
+          nix build --impure "./nix#homeConfigurations.\"vps@${{ matrix.system }}$suffix\".activationPackage" --no-link
+          nix shell --inputs-from ./nix nixpkgs#zsh nixpkgs#tmux nixpkgs#gitMinimal -c bash scripts/check-shell.sh
 
-  # Can't build (no aarch64-linux builder on this runner), but a full eval
-  # of activationPackage.drvPath still catches broken module options/imports.
-  vps-aarch64-linux-eval:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
-      - run: |
-          nix eval --impure './nix#homeConfigurations."vps@aarch64-linux".activationPackage.drvPath'
-
-  # Native build on Apple Silicon: exercises the nix-darwin + homebrew
-  # module wiring (activation itself doesn't run in CI, just the build).
   darwin:
+    strategy:
+      matrix:
+        target: [danylo-mbp, danylo-mbp-full]
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@main
-      - run: |
-          nix build --impure ./nix#darwinConfigurations.danylo-mbp.system --no-link
+      - run: nix build --impure ./nix#darwinConfigurations.${{ matrix.target }}.system --no-link

@@ -1,62 +1,262 @@
 # dotfiles
 
-Personal configuration files. Installed and kept in sync via a
-[nix-darwin](https://github.com/nix-darwin/nix-darwin) + [home-manager](https://github.com/nix-community/home-manager)
-flake — see [`nix/README.md`](nix/README.md) for the actual install/update
-commands, on macOS or on a Linux/VPS box. This root repo just holds the
-tracked config files themselves; the `nix/` flake is what symlinks them into
-`$HOME` and installs the packages they need.
+Nix installs packages and applies system settings. [chezmoi](https://www.chezmoi.io/)
+installs the files in `home/` into `$HOME`. The same repository supports the
+`danylo-mbp` macOS flake and standalone Home Manager on Linux.
 
 ## Layout
 
-```
-.
-├── .zshenv                 -> ~/.zshenv (sets ZDOTDIR, read before anything else)
-├── .gitconfig              -> ~/.gitconfig
-├── .config/
-│   ├── zsh/                -> ~/.config/zsh/ (ZDOTDIR: .zshenv, .zshrc, plugins, aliases, ...)
-│   ├── nvim/                -> ~/.config/nvim/ (NvChad)
-│   ├── tmux/tmux.conf       -> ~/.config/tmux/tmux.conf
-│   ├── vim/.vimrc           -> ~/.vimrc (vim itself only reads ~/.vimrc, not XDG paths)
-│   └── starship.toml        -> ~/.config/starship.toml
-├── scripts/         -> ~/scripts/ (helper scripts, not symlinked)
-└── nix/                     -> nix-darwin + home-manager flake (packages, macOS
-                                defaults, Homebrew, and the symlinks above)
-```
+- `nix/`: nix-darwin, Home Manager, and shared CLI packages, including chezmoi.
+- `home/`: chezmoi source for zsh, tmux, Starship, Git, and Neovim.
+- `scripts/bootstrap.sh`: installs Nix (and Homebrew on macOS) if needed, activates the appropriate
+  flake target, and applies chezmoi.
 
-zsh reads `~/.zshenv` before it knows about `$ZDOTDIR`, so that one file has to live
-at the repo root; everything else zsh-related lives under `.config/zsh` and is found
-automatically once `ZDOTDIR` is exported.
+chezmoi copies tracked config files into `$HOME`. oh-my-zsh, the zsh plugin
+loader, TPM, and Neovim keep their existing plugin managers. Bootstrap installs
+plugins explicitly with `scripts/install-plugins.sh`; shell startup never installs
+tools or clones repositories. Neovim plugins install on the first `nvim` launch
+through lazy.nvim; use `make nvim-plugins-install` to install them in advance. Local Git
+identities in `~/.config/git/conf.d/*.gitconfig`, plugin clones, histories, and
+caches stay outside chezmoi's source state.
 
-The first `zsh`/`tmux`/`nvim` launch after installing self-installs oh-my-zsh, its
-zsh plugins, and NvChad's plugins respectively — that part isn't managed by Nix,
-see [`nix/README.md`](nix/README.md) for why.
+## Install
 
-## Install / update
+On a fresh macOS or Linux machine:
 
-One-liner, any OS, installs Nix itself if it's missing (VPS, devcontainer,
-OrbStack VM, ...):
-
-```bash
+```sh
 curl -fsSL https://raw.githubusercontent.com/dvdovenko/dotfiles/main/scripts/bootstrap.sh | bash
 ```
 
-Or manually — macOS:
+With an existing checkout:
 
-```bash
-git clone git@github.com:dvdovenko/dotfiles.git ~/dotfiles
-cd ~/dotfiles
-nix run nix-darwin -- switch --flake ~/dotfiles/nix   # first time only
-darwin-rebuild switch --flake ~/dotfiles/nix           # every update after
+```sh
+./scripts/bootstrap.sh
 ```
 
-Any Linux box / VPS with Nix installed (no NixOS or root required, any user):
+The default checkout is `~/dotfiles`. `DOTFILES_DIR` and `DOTFILES_REPO` can
+override it. The macOS Nix target is specific to `danylo-mbp`; the Linux target
+uses the current user and detects x86_64 or aarch64.
 
-```bash
-git clone git@github.com:dvdovenko/dotfiles.git ~/dotfiles
-nix run home-manager -- switch --flake ~/dotfiles/nix#vps@x86_64-linux --impure
+Linux accepts `DOTFILES_PROFILE=slim|core`, with `slim` as the default.
+macOS accepts `core|full`, with `core` as the default.
+
+| Profile | Packages |
+| --- | --- |
+| `slim` | `gitMinimal openssh curl less zsh tmux starship chezmoi coreutils gnumake gnused nano ripgrep fd fzf jq` |
+| `core` | Current CLI tools, Neovim/NvChad, Git LFS and Devbox |
+| `full` | Core plus credential tools, standalone runtimes and build tools |
+
+Use `DOTFILES_PROFILE=core ./scripts/bootstrap.sh` or
+`make vps-switch DOTFILES_PROFILE=core` for a Linux development environment with Linuxbrew and its Brewfile packages.
+On macOS, use `DOTFILES_PROFILE=full ./scripts/bootstrap.sh` or
+`make darwin-build DOTFILES_PROFILE=full` for the full setup.
+Unsupported profiles fail before bootstrap installs packages or updates the checkout.
+Projects can supply runtimes through Devbox or devcontainers.
+On `danylo-mbp` (core/full), Homebrew installs Codex and Claude Code (`latest` channel).
+Linux profiles do not install either CLI. Automatic updates remain deferred;
+on macOS, update them with `brew upgrade --cask codex claude-code@latest`.
+The macOS zsh wrappers prefer Brew binaries while older Nix installs remain active.
+
+Shell and Git use `nvim` when available, otherwise `nano`; Git uses `delta`
+when available, otherwise `less`/`cat`. File previews use `bat` or `cat`,
+and the tmux Git popup uses `lazygit` or a Git log in `less`.
+`slim` omits Git LFS but keeps the required LFS filter: an LFS checkout
+without `git-lfs` fails explicitly. Existing personal `.vimrc` and
+`.vim_runtime` are left untouched; this repository no longer manages amix/vimrc.
+
+Install the stages separately from the repository root:
+
+```sh
+./scripts/bootstrap.sh --nix-only  # First install: Nix and its configuration
+make nix-install                 # Activate Nix with Nix already installed
+make dotfiles-apply              # Apply config files with chezmoi installed
+make plugins-install            # Install shell and tmux plugins explicitly
 ```
 
-`make darwin-bootstrap|darwin-switch|vps-switch|vps-build|bootstrap` wrap
-these from the repo root. Full details, prerequisites, and what each file in
-`nix/` does are in [`nix/README.md`](nix/README.md).
+On Linux, `--nix-only` skips Homebrew, chezmoi application and plugin installation.
+On macOS, Nix activation also applies the existing system settings and declarative
+Homebrew packages; first bootstrap still prepares Homebrew for that configuration.
+The default bootstrap continues to install both Nix and dotfiles.
+
+Install editor tools explicitly with `:MasonInstall <tool>` and parsers with
+`:TSInstall <language>`; neither is installed in bulk at startup.
+
+## Neovim
+
+NvChad provides LSP completion, snippets, Telescope, Git signs, Neo-tree and Harpoon.
+Mason tools load before LSP and are appended to `PATH`, preserving project tools.
+Install the configured web and dotfiles tools once inside Neovim:
+
+```vim
+:MasonInstall typescript-language-server html-lsp css-lsp json-lsp yaml-language-server tailwindcss-language-server eslint-lsp graphql-language-service-cli prisma-language-server bash-language-server lua-language-server prettier stylua
+:TSInstall lua luadoc vim vimdoc javascript typescript tsx jsdoc html css json yaml graphql prisma bash nix markdown markdown_inline
+```
+
+Rust, Go and Docker LSP are also configured; install `rust-analyzer`, `gopls` and
+`dockerfile-language-server` with Mason when needed. Servers may need project
+configuration (for example ESLint, Tailwind or GraphQL). Node-based tools need
+Node.js on `PATH`; launch Neovim from the project's Devbox environment if required.
+On macOS, Tree-sitter uses Apple's compiler and the SDK selected by `xcrun`,
+avoiding conflicts with an inherited `SDKROOT` or older Nix compiler.
+
+[Copilot](https://github.com/zbirenbaum/copilot.lua) supplies automatic inline AI
+suggestions. Run `:Copilot auth` once and complete GitHub sign-in. It requires
+Copilot access and sends code context to GitHub. The native language server is
+downloaded on first use. Use `:Copilot disable` to turn it off for the session.
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+Space` | Open completion |
+| `Tab` / `Shift+Tab` | Navigate completion or jump through snippets |
+| `Enter` | Confirm an explicitly selected completion |
+| `Alt+l` | Accept Copilot suggestion |
+| `Alt+]` / `Alt+[` | Next / previous AI suggestion |
+| `Ctrl+]` | Dismiss AI suggestion |
+| `gd` / `grr` / `K` | Definition / references / hover |
+| `Space ra` / `gra` | Rename / code action |
+| `Space fm` | Format with project-local Prettier when available, otherwise Mason |
+| `Space ff` / `Space fw` | Find files / search project text |
+| `Space ha` / `Ctrl+e` | Pin file / open Harpoon |
+
+`Space` is the leader key. Formatting runs manually; completion hides AI ghost
+text while its menu is open. On macOS, configure the terminal's Option key as
+Alt/Esc+ if `Alt` shortcuts insert special characters.
+
+Run focused checks with the applied config and installed plugins:
+
+```sh
+nvim --headless -n -i NONE '+luafile home/dot_config/nvim/tests/completion.lua' +qa!
+nvim --headless -n -i NONE '+luafile home/dot_config/nvim/tests/package_hover.lua' +qa!
+```
+
+## Homebrew and Linuxbrew
+
+macOS bootstrap installs [Homebrew](https://docs.brew.sh/Installation) before Nix
+activation. Linux core bootstrap installs Homebrew and the Linux Brewfile; slim skips it.
+The manual commands below remain available. Linuxbrew is Homebrew on Linux, with its standard prefix at
+`/home/linuxbrew/.linuxbrew`; macOS uses `/opt/homebrew` on Apple Silicon or
+`/usr/local` on Intel. Run as a non-root user with sudo access. macOS needs
+Xcode Command Line Tools; Linux needs a compiler/build tools, procps, curl,
+file, and Git (on Ubuntu: `sudo apt-get install build-essential procps curl file git`).
+The installer runs noninteractively, so fresh installations need available sudo
+credentials. Setup reuses an existing `brew`, including one outside `PATH`.
+If Nix is installed but `curl` is missing from `PATH`, setup supplies it from
+the pinned nixpkgs input before Home Manager activation.
+
+```sh
+make brew-install  # Install Homebrew only
+make brew-bundle   # Install optional packages from this checkout's Brewfile
+make brew-check    # Check Brewfile packages without installing or upgrading
+```
+
+macOS packages remain managed by `nix/darwin/homebrew.nix`, including casks.
+The root `Brewfile` adds optional Linux tools; bootstrap does not install those
+packages automatically. Homebrew packages are separate from the Nix CLI profiles.
+Bundle installation disables automatic updates and upgrades, and never runs
+cleanup. [Brewfile](https://docs.brew.sh/Brew-Bundle-and-Brewfile) does not pin
+versions. Login zsh initializes an existing Homebrew installation while keeping
+inherited paths, including Nix, first; shell startup never installs packages.
+
+## Codex environment
+
+Keep local secrets in `~/.codex/.env` with permissions `0600`; do not add the
+file to this repository. Use trusted, shell-compatible `NAME=value` assignments.
+The zsh `codex` function exports these values only for the CLI and its children
+when invoked. It respects `CODEX_HOME` and works without an `.env` file.
+
+Codex desktop reads `~/.codex/.env` directly. Fully quit and reopen the app after
+changing it; the zsh function is only for CLI launches. MCP forwarding still
+depends on each server's `config.toml` settings. See the
+[official desktop environment guidance](https://help.openai.com/en/articles/20001253-configure-codex-with-amazon-bedrock).
+
+## Isolated repositories on macOS
+
+Use [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/usage/) for a
+networked development microVM per project. Tested with `docker/tap/sbx` 0.56.0
+on Apple Silicon. On a new Mac, follow the [Docker install and sign-in steps](https://docs.docker.com/ai/sandboxes/install/)
+including Homebrew tap trust. chezmoi installs the commands in `~/.local/bin`.
+
+```sh
+git secure-clone https://github.com/octocat/Hello-World.git demo
+secure-shell demo git status
+secure-shell demo         # interactive Bash in /home/agent/workspace/repo
+secure-codex demo         # interactive Codex in the same checkout
+secure-stop demo          # keeps the checkout and guest home for the next session
+```
+
+Omit `demo` to derive the name from the repository, replacing dots and
+underscores with hyphens. Use a distinct name for each clone. The sandbox
+is called `secure-demo` in `sbx ls`. Inspect it with `sbx inspect secure-demo`
+and check egress rules with `sbx policy ls secure-demo --wide`. A failed clone
+can leave a sandbox behind. Removing it with `sbx rm secure-demo` permanently
+deletes guest files, including unpushed changes.
+
+The wrapper creates a Docker Codex kit with 2 CPUs and 4 GiB, without a host
+workspace, shared skills or MCP servers. Git clones over HTTPS in the guest
+without credential helpers, redirects or recursive submodules. It never
+runs the repository's Dev Container configuration. The wrapper clears the
+host environment except for HOME, USER, PATH and TERM, checks mounts and
+SSH forwarding, and rejects other services' credentials in the global and
+project scopes. Use the wrappers on resume too. A direct sbx session can
+forward your SSH agent.
+
+This is a **networked** environment. The existing sbx policy applies.
+Guest code can make allowed requests, use authorized services, and interact
+with enabled host integrations such as the browser and clipboard. Review
+project instructions before trusting them. Avoid entering secrets in the guest.
+
+For [Codex authentication](https://docs.docker.com/ai/sandboxes/agents/codex/),
+prefer `sbx secret set openai --sandbox secure-demo` on the Mac after creation
+for a project-specific API key. The ChatGPT alternative
+`sbx secret set openai --oauth` is global. Use it before creating sandboxes
+only if you want to share that authorization. The wrapper uses
+`workspace-write` with `on-request` approvals and skips the host Codex
+configuration, including `~/.codex/.env` and `auth.json`.
+
+The tested kit has Python and a private Docker Engine. For Node.js, run
+this **inside** `secure-shell demo`. The bind mount refers to the guest checkout.
+
+```sh
+docker run --rm -it -v "$PWD:/app" -w /app node:24-alpine sh
+```
+
+## Update
+
+After pulling the repository, run `make darwin-switch` on this Mac or
+`make vps-switch` on Linux. Both commands switch Nix first, then apply chezmoi.
+For config-only changes, use `make dotfiles-apply`. Preview with `chezmoi diff`
+and check pending changes with `chezmoi status`.
+
+On the first migration from Stow or Home Manager symlinks,
+`scripts/apply-dotfiles.sh` saves the previous links and their contents under
+`~/.local/state/dotfiles-migration.*` before replacing them. It keeps local
+plugin clones and Git identities in the new real directories. Existing regular
+files are left for chezmoi to compare; conflicts require a decision.
+
+See [nix/README.md](nix/README.md) for Nix prerequisites, build-only commands,
+and devcontainer details.
+
+## Validation
+
+The 2026-10-08 checks built Linux slim/core on aarch64 and x86_64 in isolated
+Nix 2.35.1 containers, and macOS core/full on Apple Silicon, without activation.
+The x86_64 container used QEMU with Nix `filter-syscalls = false` for compatibility;
+the repository configuration keeps its existing builder settings.
+Profile/default selection, package boundaries, shell fallbacks, Git editor/pager,
+required LFS failure, fzf previews and isolated tmux config checks passed.
+The nixpkgs, Home Manager and nix-darwin locks are unchanged.
+
+Measured runtime closures (sum of recursive `narSize`; Linux `config.home.path`,
+macOS `config.system.path`):
+
+| System | slim | core | full |
+| --- | ---: | ---: | ---: |
+| x86_64-linux | 542.7 MiB | 2020.6 MiB | — |
+| aarch64-linux | 567.7 MiB | 2059.7 MiB | — |
+| aarch64-darwin | — | 2702.3 MiB | 3309.0 MiB |
+
+These include the requested `gnused` addition. Package download/build inputs,
+total `/nix/store`, plugin downloads and user data are separate measurements.
+CI builds Linux slim/core for both architectures and macOS core/full.
+A fresh VPS bootstrap, activation and old-generation cleanup remain separate;
+these checks do not establish deployed-host disk savings.

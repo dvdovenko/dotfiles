@@ -13,6 +13,7 @@
     };
 
     taps = [
+      "docker/tap"
       "dopplerhq/doppler"
       "homebrew/cask-versions"
       "localstack/tap"
@@ -29,18 +30,38 @@
       "bazel"
       "doppler"
       "ffmpeg"
-      "ios-deploy"
+      # "ios-deploy"
       "jpeg"
       "minikube"
       "mole"
       "openssl@1.1"
       "podman"
       "rclone"
+      "rsync"
       "rtk"
       "zsh"
+
+      "go"
+      "fnm"
+      "node"
+      # "rustup"
+      # "python311"
+      # "pipx"
+
+      "tmux"
+      "neovim"
+      "starship"
+      "chezmoi"
+
+      "uv"
+      "pass"
+      "sshpass"
+      "mkcert"
     ];
 
     casks = [
+      "claude-code@latest"
+      "codex"
       "font-jetbrains-mono-nerd-font"
       "ghostty"
       "kap"
@@ -48,6 +69,7 @@
       "orbstack"
       "podman-desktop"
       "redis-insight"
+      "docker/tap/sbx"
       "spotify"
       "vlc"
     ];
