@@ -53,8 +53,8 @@ On macOS, use `DOTFILES_PROFILE=full ./scripts/bootstrap.sh` or
 Unsupported profiles fail before bootstrap installs packages or updates the checkout.
 Projects can supply runtimes through Devbox or devcontainers.
 On `danylo-mbp` (core/full), Homebrew installs Codex and Claude Code (`latest` channel).
-Linux profiles do not install either CLI. Automatic updates remain deferred;
-on macOS, update them with `brew upgrade --cask codex claude-code@latest`.
+Linux core installs them from the root `Brewfile`; slim does not. Automatic updates
+remain deferred; update them with `brew upgrade --cask codex claude-code@latest`.
 The macOS zsh wrappers prefer Brew binaries while older Nix installs remain active.
 
 Shell and Git use `nvim` when available, otherwise `nano`; Git uses `delta`
@@ -150,8 +150,8 @@ make brew-check    # Check Brewfile packages without installing or upgrading
 ```
 
 macOS packages remain managed by `nix/darwin/homebrew.nix`, including casks.
-The root `Brewfile` adds optional Linux tools; bootstrap does not install those
-packages automatically. Homebrew packages are separate from the Nix CLI profiles.
+The root `Brewfile` lists the Linux development tools, including Node.js, uv,
+Claude Code and Codex; core bootstrap installs them. Homebrew packages are separate from the Nix CLI profiles.
 Bundle installation disables automatic updates and upgrades, and never runs
 cleanup. [Brewfile](https://docs.brew.sh/Brew-Bundle-and-Brewfile) does not pin
 versions. Login zsh initializes an existing Homebrew installation while keeping
