@@ -24,6 +24,7 @@ with pkgs; if profile == "slim" then [
   watchman
   tree
   just
+  go-task
   ncdu
   htop
 
