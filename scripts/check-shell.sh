@@ -88,6 +88,22 @@ HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" "$zsh_bin" -d -i
 [[ ! -e "$target/forbidden" ]] || { cat "$target/forbidden"; exit 1; }
 echo 'Homebrew initialization: inherited PATH first, brew paths available, shellenv only'
 
+# A Homebrew owned by another account (here a link to a root-owned file) is ignored.
+if [[ "$(id -u)" -ne 0 ]]; then
+  mkdir -p "$target/foreign/bin"
+  ln -s /bin/echo "$target/foreign/bin/brew"
+  HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" "$zsh_bin" -d -i -c '
+    source <(while IFS= read -r line; do
+      line="${line//\/opt\/homebrew/$HOME/foreign}"
+      line="${line//\/usr\/local/$HOME/foreign}"
+      line="${line//\$HOME\/.linuxbrew/$HOME/foreign}"
+      print -r -- "${line//\/home\/linuxbrew\/.linuxbrew/$HOME/foreign}"
+    done < "$ZDOTDIR/.zprofile")
+  ' > "$target/output" 2>&1 || { cat "$target/output"; exit 1; }
+  if grep -q shellenv "$target/output"; then cat "$target/output"; exit 1; fi
+  echo 'Homebrew initialization: installation of another account ignored'
+fi
+
 # An installed fnm must initialize Node and package-manager commands.
 cat > "$target/bin/fnm" <<'EOF'
 #!/bin/sh

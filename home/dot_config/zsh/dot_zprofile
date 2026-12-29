@@ -6,7 +6,8 @@ else
   _brew_prefixes=(/home/linuxbrew/.linuxbrew "$HOME/.linuxbrew")
 fi
 for _brew_prefix in "${_brew_prefixes[@]}"; do
-  if [[ -x "$_brew_prefix/bin/brew" ]]; then
+  # Skip another account's Homebrew: its owner could run code in this shell.
+  if [[ -x "$_brew_prefix/bin/brew" && -O "$_brew_prefix/bin/brew" ]]; then
     _brew_inherited_path=("${path[@]}")
     eval "$("$_brew_prefix/bin/brew" shellenv)"
     typeset -U path
