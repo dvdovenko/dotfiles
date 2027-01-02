@@ -3,6 +3,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # NixOS servers: a tested release with security fixes. Raise it every six months,
+    # together with stateVersion in hosts/example.nix.
+    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.11";
 
     nix-darwin.url = "github:nix-darwin/nix-darwin";
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
@@ -11,10 +14,10 @@
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
 
     disko.url = "github:nix-community/disko";
-    disko.inputs.nixpkgs.follows = "nixpkgs";
+    disko.inputs.nixpkgs.follows = "nixpkgs-stable";
 
     sops-nix.url = "github:Mic92/sops-nix";
-    sops-nix.inputs.nixpkgs.follows = "nixpkgs";
+    sops-nix.inputs.nixpkgs.follows = "nixpkgs-stable";
   };
 
   # Where to change things:
@@ -25,6 +28,7 @@
   outputs =
     inputs@{
       nixpkgs,
+      nixpkgs-stable,
       nix-darwin,
       home-manager,
       disko,
@@ -92,7 +96,7 @@
       );
       mkNixos =
         name:
-        lib.nixosSystem {
+        nixpkgs-stable.lib.nixosSystem {
           specialArgs = { inherit inputs privateDir; };
           modules = nixosModules ++ [
             (privateDir + "/hosts/${name}.nix")
@@ -118,7 +122,7 @@
 
       checks = lib.genAttrs linuxSystems (system: {
         server = import ./tests/server.nix {
-          pkgs = nixpkgs.legacyPackages.${system};
+          pkgs = nixpkgs-stable.legacyPackages.${system};
           specialArgs = {
             inherit inputs;
             privateDir = ./tests; # A directory without keys or secrets.

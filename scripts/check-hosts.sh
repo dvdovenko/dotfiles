@@ -49,5 +49,12 @@ expect no-tailnet 'requires services.tailscale.enable'
 expect closed-ssh 'Closing public SSH'
 expect no-key 'nobody could log in'
 if grep '^valid:' "$target/output" >&2; then status=1; fi
+# A new server records the release that it is installed with.
+releases="$(DOTFILES_PRIVATE="$target/keys" nix --extra-experimental-features 'nix-command flakes' eval --impure --raw \
+  "$repo/nix#nixosConfigurations.valid.config.system" --apply 's: "${s.stateVersion} ${s.nixos.release}"')"
+if [[ "${releases% *}" != "${releases#* }" ]]; then
+  echo "stateVersion in nix/hosts/example.nix is ${releases% *}, but servers run NixOS ${releases#* }" >&2
+  status=1
+fi
 [[ $status != 0 ]] || echo 'hosts: lockouts, missing secrets and conflicting applications fail the evaluation'
 exit "$status"
