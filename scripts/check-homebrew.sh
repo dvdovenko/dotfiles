@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "${0##*/}:$LINENO: check failed" >&2' ERR
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 target="$(mktemp -d)"
 trap 'rm -rf "$target"' EXIT

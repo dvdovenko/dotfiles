@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "${0##*/}:$LINENO: check failed" >&2' ERR
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 zsh_bin="$(command -v zsh)"
 target="$(mktemp -d)"
@@ -20,6 +21,7 @@ done
 HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" TERM=xterm-ghostty "$zsh_bin" -d -i -c '
   [[ "$TERM" == xterm-ghostty ]] || { print -ru2 -- "Unexpected TERM: $TERM"; exit 1; }
   [[ "$PATH" == "$HOME/bin:"* ]] || exit 1
+  (( HISTSIZE == 50000 && SAVEHIST == 50000 )) || exit 1
   [[ "$EDITOR" == nano && "$VISUAL" == nano && "$aliases[vim]" == nano ]] || exit 1
   [[ "$saliases[md]" == cat && "$saliases[yaml]" == cat ]] || exit 1
   (( ! $+aliases[flushdns] && ! $+galiases[C] )) || [[ "$OSTYPE" == darwin* ]] || exit 1
@@ -37,7 +39,7 @@ cat > "$target/bin/codex" <<'EOF'
 [ "${CODEX_ENV_TEST:-missing}" = "$1" ] && [ "$2" = 'argument with spaces' ]
 EOF
 chmod +x "$target/bin/codex"
-HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" CODEX_ENV_TEST= "$zsh_bin" -d -i -c '
+HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" CODEX_ENV_TEST='' "$zsh_bin" -d -i -c '
   unset CODEX_HOME
   [[ -z "$CODEX_ENV_TEST" ]] || exit 1
   codex default "argument with spaces" || exit 1
@@ -64,6 +66,17 @@ HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" HOMEBREW_PREFIX=
   [[ -z "${CODEX_ENV_TEST:-}" ]] || exit 1
 ' > "$target/output" 2>&1 || { cat "$target/output"; exit 1; }
 echo 'macOS AI CLIs: Brew precedence, argument forwarding and scoped Codex env'
+
+# A running tmux server ignores its clients' environment: the proxy URL needs -e.
+printf '#!/bin/sh\necho "$*" >> "$HOME/tmux.log"\n' > "$target/bin/tmux"
+chmod +x "$target/bin/tmux"
+(cd "$target" && HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" "$zsh_bin" -d -i -c 'claude-tmux; claude-tmux-local' > "$target/output" 2>&1) ||
+  { cat "$target/output"; exit 1; }
+name="${target##*/}"
+grep -q "^new-session -A -s claude-$name -c [^ ]* claude$" "$target/tmux.log"
+grep -q "^new-session -A -s claude-local-$name -c [^ ]* -e ANTHROPIC_BASE_URL=http://localhost:8787 claude$" "$target/tmux.log"
+rm "$target/bin/tmux"
+echo 'agents in tmux: session names and proxy environment'
 
 # Login shells may initialize an installed brew, but must not invoke installers.
 cat > "$target/bin/brew" <<'EOF'

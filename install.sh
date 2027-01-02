@@ -11,16 +11,18 @@
 #   remote server    NixOS over SSH, ERASES its disk        --host NAME --target root@IP
 #
 # Safe to run again, except --target. Runs on macOS's bash 3.2.
-# Env: DOTFILES_DIR (default ~/dotfiles), DOTFILES_REPO, DOTFILES_PROFILE.
+# Env: DOTFILES_DIR (default ~/dotfiles), DOTFILES_REPO, DOTFILES_PROFILE, and
+# DOTFILES_PRIVATE (default ~/.config/dotfiles-private): NixOS hosts, public keys
+# and encrypted secrets, kept outside the public repository.
 
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
-  --profile NAME   slim|core on Linux, core|full on macOS
+  --profile NAME   slim|core on Linux and NixOS, core|full on macOS
   --nix-only       skip dotfiles, plugins and Linux Homebrew
-  --host NAME      NixOS host from nix/hosts
+  --host NAME      NixOS host from $DOTFILES_PRIVATE/hosts
   --target SSH     install NixOS on this server; ERASES its disk
   --yes            no menu, use the defaults (never skips the erase prompt)
 EOF
@@ -77,6 +79,7 @@ ensure_nix() {
   if [ "$no_systemd" = true ] && ! nix_cmd store ping >/dev/null 2>&1; then
     step 'Starting nix-daemon manually (no systemd to supervise it)'
     # Absolute path: sudo resets PATH to one without the Nix profile.
+    # shellcheck disable=SC2024 # The log belongs to this user, not to root.
     sudo /nix/var/nix/profiles/default/bin/nix-daemon >/tmp/nix-daemon.log 2>&1 &
     disown
     sleep 1
@@ -104,9 +107,9 @@ install_darwin() {
   [ "$profile" != full ] || suffix=-full
   # nix-darwin also owns the declarative Homebrew packages.
   bash scripts/setup-homebrew.sh
-  step "Activating nix-darwin (danylo-mbp$suffix)"
+  step "Activating nix-darwin (mac$suffix)"
   sudo -H "$(command -v nix)" run --inputs-from "path:$DOTFILES_DIR/nix" \
-    nix-darwin -- switch --flake "path:$DOTFILES_DIR/nix#danylo-mbp$suffix"
+    nix-darwin -- switch --flake "path:$DOTFILES_DIR/nix#mac$suffix" --impure
 }
 
 install_home_manager() {
@@ -120,86 +123,135 @@ install_home_manager() {
   fi
 }
 
+# Evaluates the whole host, so mistakes stop here -> $disk $system $host_profile $user
+read_host() {
+  local values
+  values="$(nix_cmd eval --impure --raw "$DOTFILES_DIR/nix#nixosConfigurations.$host.config" --apply '
+    c: builtins.seq c.system.build.toplevel.drvPath
+      "${c.dotfiles.disk} ${c.nixpkgs.hostPlatform.system} ${c.dotfiles.profile} ${c.dotfiles.user}"')"
+  read -r disk system host_profile user <<< "$values"
+  # The host file decides; do not ignore a different choice silently.
+  [ -z "$profile" ] || [ "$profile" = "$host_profile" ] \
+    || die "$host_file uses the '$host_profile' profile; change dotfiles.profile there instead of passing '$profile'."
+}
+
 # This machine already runs NixOS.
 install_nixos() {
+  local disk system host_profile user host_file
   host="${host:-$(uname -n)}"
-  [ -f "nix/hosts/$host.nix" ] \
-    || die "nix/hosts/$host.nix not found. Run install.sh --host $host --target root@THIS_SERVER from another machine."
+  host_file="$DOTFILES_PRIVATE/hosts/$host.nix"
+  [ -f "$host_file" ] \
+    || die "$host_file not found. Copy your private directory here, or run install.sh --host $host --target root@THIS_SERVER from another machine."
   # Another partition layout would leave the next boot without a root disk.
   [ -e "${DOTFILES_ROOT_PARTITION:-/dev/disk/by-partlabel/disk-main-root}" ] \
     || die 'this NixOS was not partitioned by this repository (nix/nixos/disk.nix); reinstall it with --target.'
+  read_host
   step "Activating NixOS ($host)"
   nix_cmd run --inputs-from "path:$DOTFILES_DIR/nix" nixpkgs#nixos-rebuild-ng -- \
-    switch --flake "$DOTFILES_DIR/nix#$host" --elevate sudo
+    switch --impure --flake "$DOTFILES_DIR/nix#$host" --elevate sudo
 }
 
-# Writes the chosen public key without its comment: this repository is public.
 ensure_authorized_key() {
-  [ ! -s nix/authorized_keys ] || return 0
-  local file files=()
-  for file in "$HOME"/.ssh/*.pub; do [ ! -f "$file" ] || files+=("$file"); done
-  [ "${#files[@]}" -gt 0 ] || die 'no ~/.ssh/*.pub found; add a public key to nix/authorized_keys.'
+  local keys="$DOTFILES_PRIVATE/authorized_keys" file files=()
+  [ ! -s "$keys" ] || return 0
+  # Plain keys only: sshd does not accept certificates (*-cert.pub) here.
+  for file in "$HOME"/.ssh/*.pub; do
+    if grep -qsE '^(ssh-(ed25519|rsa)|ecdsa-sha2-[a-z0-9-]+|sk-(ssh-ed25519|ecdsa-sha2-[a-z0-9-]+)@openssh\.com) ' "$file"; then
+      files+=("$file")
+    fi
+  done
+  [ "${#files[@]}" -gt 0 ] || die "no usable ~/.ssh/*.pub found; add a public key to $keys."
   echo 'This key will be the only way to log in to your NixOS servers.'
   choose 'Public key:' "${files[@]}"
-  awk '{ print $1, $2 }' "$choice" > nix/authorized_keys
+  awk '{ print $1, $2 }' "$choice" > "$keys"
+}
+
+# Runs on the server. Every fact has a name, so a missing one cannot shift the others.
+remote_facts() {
+  cat <<'EOF'
+echo "arch=$(uname -m)"
+disk=$(lsblk -slno NAME,TYPE "$(findmnt -nvo SOURCE /)" | while read -r name type; do
+  if [ "$type" = disk ]; then echo "/dev/$name"; break; fi
+done)
+# The installer boots another kernel, which can swap /dev/sda and /dev/sdb.
+for link in /dev/disk/by-id/wwn-* /dev/disk/by-id/nvme-* /dev/disk/by-id/ata-* \
+  /dev/disk/by-id/virtio-* /dev/disk/by-id/scsi-*; do
+  if [ -n "$disk" ] && [ "$(readlink -f "$link")" = "$disk" ]; then disk=$link; break; fi
+done
+echo "disk=$disk"
+echo "disks=$(lsblk -dno NAME,TYPE | grep -v '^\(zram\|ram\|fd\|nbd\)' | grep -c 'disk$')"
+if ip -4 route show default | grep -q 'proto dhcp'; then echo dhcp=yes; else echo dhcp=no; fi
+EOF
 }
 
 # Install NixOS on another machine over SSH.
 install_remote() {
-  local facts remote_arch remote_disk dhcp disk
+  local facts key value remote_arch='' remote_disk='' dhcp='' disks=''
+  local disk system host_profile user host_file="$DOTFILES_PRIVATE/hosts/$host.nix"
   has_tty || die '--target needs a terminal to confirm erasing the disk.'
 
   step "Inspecting $target"
-  facts="$(ssh "$target" '
-    uname -m
-    lsblk -slno NAME,TYPE "$(findmnt -nvo SOURCE /)" | while read -r name type; do
-      if [ "$type" = disk ]; then echo "/dev/$name"; break; fi
-    done
-    if ip -4 route show default | grep -q "proto dhcp"; then echo yes; else echo no; fi
-  ')"
-  { read -r remote_arch; read -r remote_disk; read -r dhcp; } <<< "$facts" || true
+  facts="$(remote_facts | ssh "$target" sh -s)"
+  while IFS='=' read -r key value; do
+    case "$key" in
+      arch) remote_arch="$value" ;;
+      disk) remote_disk="$value" ;;
+      disks) disks="$value" ;;
+      dhcp) dhcp="$value" ;;
+    esac
+  done <<< "$facts"
   case "$remote_arch" in
     x86_64|aarch64) ;;
     *) die "unsupported server architecture '$remote_arch'" ;;
   esac
 
-  if [ ! -f "nix/hosts/$host.nix" ]; then
+  mkdir -p "$DOTFILES_PRIVATE/hosts"
+  chmod 700 "$DOTFILES_PRIVATE"
+  if [ ! -f "$host_file" ]; then
     case "$remote_disk" in
       /dev/?*) ;;
-      *) die "could not find the root disk; copy nix/hosts/example.nix to nix/hosts/$host.nix and set dotfiles.disk." ;;
+      *) die "could not find the root disk; copy $DOTFILES_DIR/nix/hosts/example.nix to $host_file and set the values marked (*)." ;;
     esac
+    # The same login as here, so that `ssh HOST` needs no user name.
+    user='admin'
+    if [ "$USER" != root ] && [[ "$USER" =~ ^[a-z_][a-z0-9_-]*$ ]]; then user="$USER"; fi
     sed -e "s|\"x86_64-linux\"|\"$remote_arch-linux\"|" -e "s|\"/dev/sda\"|\"$remote_disk\"|" \
-      -e '/^# Template/,/^# file/d' nix/hosts/example.nix > "nix/hosts/$host.nix"
-    step "Created nix/hosts/$host.nix"
+      -e "s|\"slim\"|\"${profile:-slim}\"|" -e "s|\"admin\"|\"$user\"|" -e 's| # (\*)$||; s|# (\*) |# |' \
+      -e '/^# Template/,/^# Never/d' nix/hosts/example.nix > "$host_file"
+    step "Created $host_file"
   fi
   ensure_authorized_key
-  # Flakes only see files known to Git.
-  git add -N nix/hosts nix/authorized_keys
 
   step 'Checking the configuration before touching the server'
-  nix_cmd eval --raw "./nix#nixosConfigurations.$host.config.system.build.toplevel.drvPath" >/dev/null
-  disk="$(nix_cmd eval --raw "./nix#nixosConfigurations.$host.config.dotfiles.disk")"
+  read_host
+  [ "$system" = "$remote_arch-linux" ] \
+    || die "$host_file is for $system, but $target is $remote_arch-linux; fix nixpkgs.hostPlatform."
+  case "$disk" in
+    /dev/disk/*) ;;
+    *) [ "$disks" = 1 ] || die "$target has several disks and the name $disk can change between boots; set dotfiles.disk in $host_file to a path from /dev/disk/by-id." ;;
+  esac
 
   echo
-  ssh "$target" "hostname; lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS '$disk'" \
-    || die "$disk does not exist on $target; fix dotfiles.disk in nix/hosts/$host.nix."
+  # shellcheck disable=SC2029 # $disk comes from here on purpose.
+  ssh "$target" "hostname; lsblk -o NAME,SIZE,TYPE,MOUNTPOINT '$disk'" \
+    || die "$disk does not exist on $target; fix dotfiles.disk in $host_file."
   echo
   if [ "$dhcp" = no ]; then
     echo "WARNING: $target does not seem to use DHCP. Without static addresses in"
-    echo "nix/hosts/$host.nix it may stay unreachable after the installation."
+    echo "$host_file it may stay unreachable after the installation."
   fi
   echo "ALL DATA on $disk of $target will be ERASED and replaced by NixOS."
   ask "Type '$host' to continue:"
   [ "$answer" = "$host" ] || die 'cancelled, the server was not changed.'
 
   nix_cmd run --inputs-from "path:$DOTFILES_DIR/nix" nixpkgs#nixos-anywhere -- \
-    --flake "$DOTFILES_DIR/nix#$host" --copy-host-keys --target-host "$target"
+    --option pure-eval false --flake "$DOTFILES_DIR/nix#$host" --copy-host-keys --target-host "$target"
 
   cat <<EOF
-==> NixOS installed; $target reboots now. Commit nix/hosts/$host.nix.
-    Root login is closed. Log in as danylo@${target#*@}, then later:
-      make deploy  HOST=$host TARGET=danylo@${target#*@}
-      make secrets HOST=$host TARGET=danylo@${target#*@}
+==> NixOS installed; $target reboots now. Back up $DOTFILES_PRIVATE.
+    Root login is closed. Log in as $user@${target#*@}, then later:
+      make deploy  HOST=$host TARGET=$user@${target#*@}
+      make secrets HOST=$host TARGET=$user@${target#*@}
 EOF
 }
 
@@ -256,6 +308,7 @@ main() {
   fi
   DOTFILES_REPO="${DOTFILES_REPO:-https://github.com/dvdovenko/dotfiles.git}"
   DOTFILES_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
+  export DOTFILES_PRIVATE="${DOTFILES_PRIVATE:-$HOME/.config/dotfiles-private}" # Read by nix/flake.nix.
 
   os="$(uname -s)"
   arch="$(uname -m)"
@@ -281,16 +334,16 @@ main() {
     [[ "$host" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ && "$host" != example ]] \
       || die "invalid host name '$host': use lowercase letters, digits and hyphens"
   fi
-  if [ -z "$target" ]; then
-    case "$platform:$profile" in
-      NixOS:*) ;;
-      Linux:) profile=slim ;;
-      Darwin:) profile=core ;;
-      Linux:slim|Linux:core|Darwin:core|Darwin:full) ;;
-      Linux:*) die 'Linux supports only DOTFILES_PROFILE=slim|core' ;;
-      Darwin:*) die 'Darwin supports only DOTFILES_PROFILE=core|full' ;;
-    esac
-  fi
+  local system_type="$platform"
+  [ -z "$target" ] || system_type=NixOS
+  case "$system_type:$profile" in
+    NixOS:) ;; # The host file decides.
+    Linux:) profile=slim ;;
+    Darwin:) profile=core ;;
+    NixOS:slim|NixOS:core|Linux:slim|Linux:core|Darwin:core|Darwin:full) ;;
+    Darwin:*) die 'Darwin supports only DOTFILES_PROFILE=core|full' ;;
+    *) die "$system_type supports only DOTFILES_PROFILE=slim|core" ;;
+  esac
 
   ensure_nix
   ensure_checkout

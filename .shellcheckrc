@@ -1,0 +1,2 @@
+# Code for another shell (zsh, a guest, a stub) is quoted so that it does NOT expand here.
+disable=SC2016

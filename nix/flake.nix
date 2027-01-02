@@ -1,5 +1,5 @@
 {
-  description = "Danylo's NixOS + nix-darwin + home-manager config";
+  description = "NixOS, nix-darwin and Home Manager configuration";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -17,84 +17,114 @@
     sops-nix.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = inputs@{ nixpkgs, nix-darwin, home-manager, disko, sops-nix, ... }:
-  let
-    inherit (nixpkgs) lib;
-    hostname = "danylo-mbp";
-    username = "danylo";
-    system = "aarch64-darwin";
-
-    # Standalone home-manager for any Linux box (VPS or otherwise) that has
-    # Nix installed but isn't NixOS/nix-darwin-managed — just packages +
-    # the same dotfile symlinks as the Mac, no system-level config.
-    #
-    # Username/home dir come from $USER/$HOME at build time (needs --impure)
-    # instead of being hardcoded, so the same "vps@<system>" target works
-    # for whichever user Ansible runs home-manager as.
-    mkVpsHome = profile: linuxSystem: home-manager.lib.homeManagerConfiguration {
-      pkgs = import nixpkgs {
-        system = linuxSystem;
-        config.allowUnfree = true;
-      };
-      extraSpecialArgs = {
-        inherit profile;
-        username = builtins.getEnv "USER";
-        homeDirectory = builtins.getEnv "HOME";
-      };
-      modules = [ ./home/home-linux.nix ];
-    };
-    mkDarwin = profile: nix-darwin.lib.darwinSystem {
-      inherit system;
-      specialArgs = { inherit username profile; };
-      modules = [
-        ./darwin/configuration.nix
-        home-manager.darwinModules.home-manager
-        {
-          home-manager.useGlobalPkgs = true;
-          home-manager.useUserPackages = true;
-          home-manager.extraSpecialArgs = { inherit username; };
-          home-manager.users.${username} = import ./home/home.nix;
-        }
+  # Where to change things:
+  #   a CLI package for every machine  shared/cli-packages.nix
+  #   a Mac app or macOS setting       darwin/homebrew.nix, darwin/macos.nix
+  #   something for every server       nixos/default.nix
+  #   one server                       $DOTFILES_PRIVATE/hosts/<name>.nix
+  outputs =
+    inputs@{
+      nixpkgs,
+      nix-darwin,
+      home-manager,
+      disko,
+      sops-nix,
+      ...
+    }:
+    let
+      inherit (nixpkgs) lib;
+      linuxSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
       ];
-    };
 
-    # NixOS servers: every ./hosts/<name>.nix becomes nixosConfigurations.<name>.
-    # `inputs` lets a host run an application straight from its own flake.
-    nixosArgs = { inherit inputs username; };
-    nixosModules = [
-      disko.nixosModules.disko
-      sops-nix.nixosModules.sops
-      ./nixos
-    ];
-    hosts = map (lib.removeSuffix ".nix")
-      (lib.filter (lib.hasSuffix ".nix") (lib.attrNames (builtins.readDir ./hosts)));
-    mkNixos = name: lib.nixosSystem {
-      specialArgs = nixosArgs;
-      modules = nixosModules ++ [ ./hosts/${name}.nix { networking.hostName = name; } ];
-    };
+      # macOS: packages, Homebrew and system settings. The account comes from the
+      # environment (needs --impure); activation runs under sudo, where USER is root.
+      sudoUser = builtins.getEnv "SUDO_USER";
+      user = builtins.getEnv "USER";
+      macUser =
+        if sudoUser != "" then
+          sudoUser
+        else if user != "" then
+          user
+        else
+          throw "The macOS configuration reads $USER: pass --impure.";
+      mkDarwin =
+        profile:
+        nix-darwin.lib.darwinSystem {
+          system = "aarch64-darwin";
+          specialArgs = {
+            inherit profile;
+            username = macUser;
+          };
+          modules = [ ./darwin/configuration.nix ];
+        };
 
-  in
-  {
-    nixosConfigurations = lib.genAttrs hosts mkNixos;
+      # Any other Linux with Nix, such as an Ubuntu VPS: packages only, for the
+      # user who runs it ($USER and $HOME, needs --impure).
+      mkHome =
+        system: profile:
+        home-manager.lib.homeManagerConfiguration {
+          pkgs = import nixpkgs {
+            inherit system;
+            config.allowUnfree = true;
+          };
+          extraSpecialArgs = {
+            inherit profile;
+            username = builtins.getEnv "USER";
+            homeDirectory = builtins.getEnv "HOME";
+          };
+          modules = [ ./linux/home.nix ];
+        };
 
-    checks = lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
-      server = import ./tests/server.nix {
-        pkgs = nixpkgs.legacyPackages.${system};
-        specialArgs = nixosArgs;
-        modules = nixosModules;
+      # NixOS servers. Their host files, public keys and encrypted secrets live in
+      # a private directory outside this public repository (needs --impure):
+      #   $DOTFILES_PRIVATE/hosts/<name>.nix -> nixosConfigurations.<name>
+      private = builtins.getEnv "DOTFILES_PRIVATE";
+      privateDir = /. + private;
+      nixosModules = [
+        disko.nixosModules.disko
+        sops-nix.nixosModules.sops
+        ./nixos
+      ];
+      hosts = map (lib.removeSuffix ".nix") (
+        lib.filter (lib.hasSuffix ".nix") (lib.attrNames (builtins.readDir (privateDir + "/hosts")))
+      );
+      mkNixos =
+        name:
+        lib.nixosSystem {
+          specialArgs = { inherit inputs privateDir; };
+          modules = nixosModules ++ [
+            (privateDir + "/hosts/${name}.nix")
+            { networking.hostName = name; }
+          ];
+        };
+    in
+    {
+      darwinConfigurations = {
+        mac = mkDarwin "core";
+        mac-full = mkDarwin "full";
       };
-    });
 
-    darwinConfigurations = {
-      ${hostname} = mkDarwin "core";
-      "${hostname}-full" = mkDarwin "full";
-    };
+      # vps@<system> is core, vps@<system>-slim is slim.
+      homeConfigurations = lib.mergeAttrsList (
+        map (system: {
+          "vps@${system}" = mkHome system "core";
+          "vps@${system}-slim" = mkHome system "slim";
+        }) linuxSystems
+      );
 
-    homeConfigurations = {
-      "vps@x86_64-linux" = mkVpsHome "core" "x86_64-linux";
-      "vps@aarch64-linux" = mkVpsHome "core" "aarch64-linux";
-      "vps@x86_64-linux-slim" = mkVpsHome "slim" "x86_64-linux";
-      "vps@aarch64-linux-slim" = mkVpsHome "slim" "aarch64-linux";
+      nixosConfigurations = lib.optionalAttrs (private != "") (lib.genAttrs hosts mkNixos);
+
+      checks = lib.genAttrs linuxSystems (system: {
+        server = import ./tests/server.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          specialArgs = {
+            inherit inputs;
+            privateDir = ./tests; # A directory without keys or secrets.
+          };
+          modules = nixosModules;
+        };
+      });
     };
-  };
 }

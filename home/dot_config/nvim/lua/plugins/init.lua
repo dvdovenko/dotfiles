@@ -44,9 +44,7 @@ return {
   {
     "neovim/nvim-lspconfig",
     dependencies = { "mason-org/mason.nvim", "b0o/SchemaStore.nvim" },
-    config = function()
-      require "configs.lspconfig"
-    end,
+    config = function() require "configs.lspconfig" end,
   },
 
   {
@@ -64,12 +62,8 @@ return {
     opts = function(_, opts)
       opts.preselect = require("cmp").PreselectMode.None
       opts.mapping["<CR>"] = require("cmp").mapping.confirm { select = false }
-      require("cmp").event:on("menu_opened", function()
-        vim.b.copilot_suggestion_hidden = true
-      end)
-      require("cmp").event:on("menu_closed", function()
-        vim.b.copilot_suggestion_hidden = false
-      end)
+      require("cmp").event:on("menu_opened", function() vim.b.copilot_suggestion_hidden = true end)
+      require("cmp").event:on("menu_closed", function() vim.b.copilot_suggestion_hidden = false end)
     end,
   },
 
@@ -77,6 +71,7 @@ return {
     "nvim-treesitter/nvim-treesitter",
     opts = function(_, opts)
       -- ponytail: installs once on a fresh machine; add parsers here instead of :TSInstall
+      -- stylua: ignore
       opts.ensure_installed = {
         "bash", "css", "dockerfile", "git_config", "gitcommit", "gitignore", "go", "graphql",
         "html", "javascript", "jsdoc", "json", "lua", "luadoc", "markdown", "markdown_inline",

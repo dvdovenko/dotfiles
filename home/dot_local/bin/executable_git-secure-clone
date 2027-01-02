@@ -44,19 +44,28 @@ name=secure-$project
 # Runs in the guest. Reads the checkout and executes nothing from it.
 audit() {
   title() { printf '\n== %s\n' "$1"; }
-  none() { sed -E 's/[[:blank:]]{20,}/ [...] /g' | head -n 40 | cut -c1-200 | grep . || echo 'nothing found'; }
+  # Never cut silently: a repository could push the real finding below the limit.
+  none() {
+    tr -d '\000' | sed -E 's/[[:blank:]]{20,}/ [...] /g' | cut -c1-200 | awk '
+      NF && ++n <= 40
+      END { if (!n) print "nothing found"; if (n > 40) printf "... %d MORE LINES NOT SHOWN\n", n - 40 }'
+  }
   # The explicit path matters: without one rg waits for stdin.
-  scan() { rg --hidden --no-ignore --no-config -g '!.git/' -g '!node_modules/' "$@" .; }
+  # --text: one NUL byte would otherwise hide the whole file as binary.
+  scan() { rg --text --hidden --no-ignore --no-config -g '!.git/' -g '!node_modules/' "$@" .; }
   code() { scan -g '!*.lock' -g '!*lock.json' -g '!*lock.yaml' "$@"; }
 
   title 'Runs by itself on install'
+  # One jq per file: it stops at the first malformed one.
   { find . -name package.json -not -path '*/node_modules/*' -exec jq -r '
       .scripts? | objects | to_entries[] |
       select(.key | test("^(pre|post)?install$|^(pre|post)?prepare$|^prepublish")) |
-      "\(input_filename): \(.key) = \(.value)"' {} + 2>&1
-    find . -name package-lock.json -not -path '*/node_modules/*' -exec jq -r '
+      "\(input_filename): \(.key) = \(.value)"' {} \; 2>&1
+    find . \( -name package-lock.json -o -name npm-shrinkwrap.json \) -not -path '*/node_modules/*' -exec jq -r '
       .packages? | objects | to_entries[] | select(.value.hasInstallScript) |
-      "dependency with an install script: \(.key)"' {} + 2>&1; } | none
+      "dependency with an install script: \(.key)"' {} \; 2>&1
+    # npm runs node-gyp for it without any script in package.json.
+    find . -name binding.gyp -not -path '*/node_modules/*'; } | none
 
   title 'Runs by itself when opened or configured (read these first)'
   { code -l 'folderOpen' -g '**/.vscode/*'
@@ -74,8 +83,13 @@ audit() {
     '.{0,60}(\beval\s*\(|new Function\s*\(|Function\.constructor|child_process|\batob\s*\(|fromCharCode|_0x[0-9a-f]{4,}|from\([^)]{0,80}(base64|hex)|b64decode|marshal\.loads|os\.system|subprocess\.|(curl|wget)[^\n|]*\|\s*(ba|z)?sh\b|https?://\d+\.\d+\.\d+\.\d+).{0,60}' | none
 
   title 'Dependencies from outside the usual registries'
-  scan -n -o -P -g '{package-lock.json,yarn.lock,pnpm-lock.yaml}' \
-    '(resolved"?:?\s*"?|tarball:\s*)(?!https://registry\.(npmjs\.org|yarnpkg\.com)/)[a-z+]+:[^",}]+' | none
+  { find . -name package.json -not -path '*/node_modules/*' -exec jq -r '
+      [.dependencies?, .devDependencies?, .optionalDependencies?, .peerDependencies?,
+        .overrides?, .resolutions?, .pnpm?.overrides?] | .. | objects | to_entries[] |
+      select(.value | strings | test("[:/]") and (test("^(npm|workspace|catalog|link|portal):") | not)) |
+      "\(input_filename): \(.key) = \(.value)"' {} \; 2>&1
+    scan -n -o -P -g '{package-lock.json,npm-shrinkwrap.json,yarn.lock,pnpm-lock.yaml}' \
+      '(resolved"?:?\s*"?|tarball:\s*)(?!https://registry\.(npmjs\.org|yarnpkg\.com)/)[a-z+]+:[^",}]+'; } | none
 
   title 'Compiled programs'
   python3 -c '
@@ -162,7 +176,9 @@ case "$action" in
     ;;
   secure-audit)
     workspace=$workspace/repo
-    set -- bash -c "set -o pipefail; $(declare -f audit); audit"
+    # --norc: with a socket as stdin bash reads .bashrc even for -c, and code in the
+    # guest could have changed that file.
+    set -- bash --norc -c "set -o pipefail; $(declare -f audit); audit"
     ;;
   secure-codex)
     workspace=$workspace/repo
@@ -171,7 +187,11 @@ case "$action" in
 esac
 
 tty_flag=
-if [[ $action != git-secure-clone && $action != secure-audit && -t 0 && -t 1 ]]; then tty_flag=-it; fi
+if [[ $action != git-secure-clone && $action != secure-audit && -t 0 && -t 1 ]]; then
+  tty_flag=-it
+elif [[ $action == secure-shell ]]; then
+  tty_flag=-i # Pipes and redirections reach the command.
+fi
 guest() {
   sbx_local exec ${tty_flag:+"$tty_flag"} -w "$workspace" "$name" sh -c '
     if [ -n "${SSH_AUTH_SOCK:-}" ]; then echo "Unexpected SSH forwarding" >&2; exit 1; fi

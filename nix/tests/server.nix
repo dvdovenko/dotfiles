@@ -1,5 +1,9 @@
 # Boots the server modules in a VM. The disk layout is the one part it replaces.
-{ pkgs, specialArgs, modules }:
+{
+  pkgs,
+  specialArgs,
+  modules,
+}:
 
 pkgs.testers.runNixOSTest {
   name = "server";
@@ -10,7 +14,7 @@ pkgs.testers.runNixOSTest {
   nodes.server = { lib, pkgs, ... }: {
     imports = modules;
     dotfiles.disk = "/dev/vda";
-    users.users.${specialArgs.username}.openssh.authorizedKeys.keys = [ "ssh-ed25519 test" ];
+    users.users.admin.openssh.authorizedKeys.keys = [ "ssh-ed25519 test" ];
     environment.systemPackages = [ pkgs.python3 ];
     services.tailscale.enable = true;
 
@@ -29,7 +33,7 @@ pkgs.testers.runNixOSTest {
   nodes.client = { };
 
   testScript = ''
-    user = "${specialArgs.username}"
+    user = "admin"
     start_all()
     server.wait_for_unit("multi-user.target")
     client.wait_for_unit("multi-user.target")
@@ -50,6 +54,7 @@ pkgs.testers.runNixOSTest {
         server.wait_for_open_port(3001)
         server.succeed("curl -fsS http://127.0.0.1:3000/")
         assert "yes" in server.succeed("systemctl show -p DynamicUser app-private")
+        assert "AF_NETLINK" in server.succeed("systemctl show -p RestrictAddressFamilies app-private")
 
     with subtest("only SSH is reachable from the network"):
         client.succeed("timeout 10 bash -c '</dev/tcp/server/22'")

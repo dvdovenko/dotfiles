@@ -22,20 +22,28 @@ case "$1" in
     title "All TCP ports of $2"
     # Without root, nmap on macOS needs over ten minutes for this. 450 connections a second is no load.
     open=$(python3 -I -c '
-import asyncio, sys
+import asyncio, errno, resource, sys
 host, found = sys.argv[1], []
-async def probe(port):
-    try:
-        # Long enough for the kernel to resend one lost packet.
-        _, w = await asyncio.wait_for(asyncio.open_connection(host, port), 2.5)
-        found.append(port)
-        w.close()
-    except (asyncio.TimeoutError, TimeoutError, ConnectionRefusedError, ConnectionResetError):
-        pass
+# About 1100 sockets wait at once when a firewall drops packets; macOS allows 256 by default.
+hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+limit = 2048 if hard == resource.RLIM_INFINITY else min(2048, hard)
+resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+async def probe(port, slots):
+    async with slots:
+        try:
+            # Long enough for the kernel to resend one lost packet.
+            _, w = await asyncio.wait_for(asyncio.open_connection(host, port), 2.5)
+            found.append(port)
+            w.close()
+        except (asyncio.TimeoutError, TimeoutError, ConnectionRefusedError, ConnectionResetError):
+            pass
+        except OSError as e:
+            # A firewall that rejects with ICMP.
+            if e.errno != errno.EHOSTUNREACH: raise
 async def main():
-    tasks = []
+    tasks, slots = [], asyncio.Semaphore(limit - 50)
     for first in range(1, 65536, 45):
-        tasks += [asyncio.create_task(probe(p)) for p in range(first, min(first + 45, 65536))]
+        tasks += [asyncio.create_task(probe(p, slots)) for p in range(first, min(first + 45, 65536))]
         await asyncio.sleep(0.1)
     await asyncio.gather(*tasks)
 asyncio.run(main())

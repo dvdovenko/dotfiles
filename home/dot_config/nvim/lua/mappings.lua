@@ -23,16 +23,15 @@ map("n", "<leader>ce", "<cmd>LspEslintFixAll<CR>", { desc = "code ESLint fix all
 map("n", "<leader>ci", "<cmd>checkhealth vim.lsp<CR>", { desc = "code LSP info (attached servers)" })
 
 -- quick file switching
-map("n", "<leader>ha", function()
-  require("harpoon"):list():add()
-end, { desc = "harpoon add file" })
-map("n", "<C-e>", function()
-  require("harpoon").ui:toggle_quick_menu(require("harpoon"):list())
-end, { desc = "harpoon quick menu" })
+map("n", "<leader>ha", function() require("harpoon"):list():add() end, { desc = "harpoon add file" })
+map(
+  "n",
+  "<C-e>",
+  function() require("harpoon").ui:toggle_quick_menu(require("harpoon"):list()) end,
+  { desc = "harpoon quick menu" }
+)
 for i = 1, 4 do
-  map("n", "<leader>" .. i, function()
-    require("harpoon"):list():select(i)
-  end, { desc = "harpoon file " .. i })
+  map("n", "<leader>" .. i, function() require("harpoon"):list():select(i) end, { desc = "harpoon file " .. i })
 end
 
 local dependency_sections = {
