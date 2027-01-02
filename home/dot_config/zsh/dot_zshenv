@@ -15,13 +15,8 @@ elif command -v batcat >/dev/null 2>&1; then
 fi
 
 # ---------- GPG ----------
-# Set the GPG_TTY to be the same as the TTY, either via the env var
-# or via the tty command.
-if [ -n "$TTY" ]; then
-  export GPG_TTY=$(tty)
-else
-  export GPG_TTY="$TTY"
-fi
+# Lets pinentry ask for the passphrase in this terminal.
+export GPG_TTY="$TTY"
 
 # ---------- Starship ----------
 export STARSHIP_CONFIG="$XDG_CONFIG_HOME/starship.toml"
@@ -35,9 +30,9 @@ export ZDOTDIR="${ZDOTDIR:-$HOME/.config/zsh}"
 # Default editor used by git, crontab, etc.
 if command -v nvim >/dev/null 2>&1; then
   export EDITOR=nvim
-elif command -v vim >/dev/null 2>&1; then 
+elif command -v vim >/dev/null 2>&1; then
   export EDITOR=vim
-else 
+else
   export EDITOR=nano
 fi
 export VISUAL="$EDITOR"

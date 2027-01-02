@@ -12,14 +12,10 @@
       upgrade = false;
     };
 
+    # Only taps that a formula or cask below comes from.
     taps = [
       "docker/tap"
       "dopplerhq/doppler"
-      "homebrew/cask-versions"
-      "localstack/tap"
-      "mongodb/brew"
-      "ngrok/ngrok"
-      "oven-sh/bun"
     ];
 
     # Formulae that are tap-based, versioned/pinned, or otherwise stay on
@@ -30,28 +26,21 @@
       "bazel"
       "doppler"
       "ffmpeg"
-      # "ios-deploy"
       "jpeg"
       "minikube"
       "mole"
-      "openssl@1.1"
       "podman"
       "rclone"
       "rsync"
-      "rtk"
       "zsh"
 
       "go"
       "fnm"
       "node"
-      # "rustup"
-      # "python311"
-      # "pipx"
 
       "tmux"
       "neovim"
       "starship"
-      "chezmoi"
 
       "uv"
       "pass"

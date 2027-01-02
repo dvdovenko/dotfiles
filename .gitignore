@@ -8,6 +8,14 @@ local.zsh
 !/.config/git/conf.d/*.example
 !/.config/git/conf.d/README.md
 
+# Private data belongs in $DOTFILES_PRIVATE, never in this public repository
+/nix/hosts/*
+!/nix/hosts/example.nix
+/nix/secrets/
+authorized_keys
+.env
+.claude/
+
 # macOS metadata
 .DS_Store
 

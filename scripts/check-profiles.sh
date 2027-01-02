@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "${0##*/}:$LINENO: check failed" >&2' ERR
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 target="$(mktemp -d)"
 trap 'rm -rf "$target"' EXIT
@@ -42,6 +43,10 @@ mkdir -p "$target/home/.nix-profile/etc/profile.d"
 # source_nix may prepend the host Nix profile; restore the mocked commands.
 printf 'export PATH="%s/bin:$PATH"\n' "$target" > "$target/home/.nix-profile/etc/profile.d/nix.sh"
 export BOOTSTRAP_TEST_LOG="$target/bootstrap.log"
+# `! grep` would not stop the script: set -e ignores negated commands.
+not_logged() {
+  if grep -qx "$1" "$BOOTSTRAP_TEST_LOG"; then echo "unexpected call: $1" >&2; return 1; fi
+}
 for script in setup-homebrew apply-dotfiles install-plugins; do
   printf '#!/bin/sh\necho %s >> "$BOOTSTRAP_TEST_LOG"\n' "$script" > "$target/repo/scripts/$script.sh"
   if [[ "$script" = setup-homebrew ]]; then
@@ -56,7 +61,7 @@ done
 for os in Linux Darwin; do
   for profile in default core $(if [[ "$os" = Linux ]]; then echo slim; else echo full; fi); do
     suffix=''
-    [[ "$profile" != slim && !( "$profile" = default && "$os" = Linux ) ]] || suffix=-slim
+    [[ "$profile" != slim && ! ( "$profile" = default && "$os" = Linux ) ]] || suffix=-slim
     [[ "$profile" != full ]] || suffix=-full
     profile_env=()
     [[ "$profile" = default ]] || profile_env=("DOTFILES_PROFILE=$profile")
@@ -65,24 +70,24 @@ for os in Linux Darwin; do
       args=()
       [[ -z "$mode" ]] || args=("$mode")
       env -u DOTFILES_PROFILE HOME="$target/home" PATH="$target/bin:$PATH" PROFILE_TEST_OS="$os" \
-        DOTFILES_DIR="$target/repo" "${profile_env[@]}" bash "$repo/scripts/bootstrap.sh" "${args[@]}" > "$target/output"
+        DOTFILES_DIR="$target/repo" "${profile_env[@]}" bash "$repo/install.sh" "${args[@]}" > "$target/output"
       if [[ "$os" = Linux ]]; then
         grep -q "vps@x86_64-linux$suffix --impure" "$BOOTSTRAP_TEST_LOG"
         if [[ "$profile" = core && -z "$mode" ]]; then
           grep -qx setup-homebrew "$BOOTSTRAP_TEST_LOG"
           grep -qx "brew-args bundle" "$BOOTSTRAP_TEST_LOG"
         else
-          ! grep -qx setup-homebrew "$BOOTSTRAP_TEST_LOG"
+          not_logged setup-homebrew
         fi
       else
-        grep -q "danylo-mbp$suffix" "$BOOTSTRAP_TEST_LOG"
+        grep -q "#mac$suffix --impure" "$BOOTSTRAP_TEST_LOG"
         grep -qx setup-homebrew "$BOOTSTRAP_TEST_LOG"
       fi
       for script in apply-dotfiles install-plugins; do
         if [[ -z "$mode" ]]; then
           grep -qx "$script" "$BOOTSTRAP_TEST_LOG"
         else
-          ! grep -qx "$script" "$BOOTSTRAP_TEST_LOG"
+          not_logged "$script"
         fi
       done
     done
@@ -101,7 +106,7 @@ for profile in default core full; do
   profile_args=()
   [[ "$profile" = default ]] || profile_args=("DOTFILES_PROFILE=$profile")
   output="$(env -u DOTFILES_PROFILE PATH="$target/bin:$PATH" PROFILE_TEST_OS=Darwin make -s -n -C "$repo" darwin-build "${profile_args[@]}")"
-  [[ "$output" == *"danylo-mbp$suffix.system"* ]]
+  [[ "$output" == *"darwinConfigurations.mac$suffix.system"* ]]
 done
 
 # Invalid profiles fail before installing tools or updating the checkout.
@@ -110,7 +115,7 @@ for os in Linux Darwin; do
   [[ "$os" != Darwin ]] || rejected=slim
   for profile in "$rejected" invalid; do
     : > "$BOOTSTRAP_TEST_LOG"
-    if PATH="$target/bin:$PATH" PROFILE_TEST_OS="$os" DOTFILES_PROFILE="$profile" bash "$repo/scripts/bootstrap.sh" > "$target/output" 2>&1; then
+    if PATH="$target/bin:$PATH" PROFILE_TEST_OS="$os" DOTFILES_PROFILE="$profile" bash "$repo/install.sh" > "$target/output" 2>&1; then
       echo "$os bootstrap $profile profile unexpectedly accepted" >&2
       exit 1
     fi
@@ -143,9 +148,9 @@ if [ "${1:-}" = --nix ]; then
         assert builtins.all (p: builtins.elem p full) core;
         { inherit system; slimPackages = builtins.length slim; corePackages = builtins.length core; fullPackages = builtins.length full; };
     in
-      assert builtins.all (p: builtins.elem p (map (b: b.name) f.darwinConfigurations.danylo-mbp.config.homebrew.brews))
+      assert builtins.all (p: builtins.elem p (map (b: b.name) f.darwinConfigurations.mac.config.homebrew.brews))
         [ "neovim" "tmux" "starship" "uv" "go" "node" "fnm" ];
-      assert builtins.attrNames f.darwinConfigurations == [ "danylo-mbp" "danylo-mbp-full" ];
+      assert builtins.attrNames f.darwinConfigurations == [ "mac" "mac-full" ];
       assert builtins.attrNames f.homeConfigurations == [ "vps@aarch64-linux" "vps@aarch64-linux-slim" "vps@x86_64-linux" "vps@x86_64-linux-slim" ];
       assert builtins.all (system: let
         slim = f.homeConfigurations."vps@${system}-slim".config;

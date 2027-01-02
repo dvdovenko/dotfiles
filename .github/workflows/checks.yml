@@ -1,0 +1,86 @@
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push replaces the running checks of the same branch.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Actions are pinned to commits; Dependabot updates them.
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # check-public scans the history.
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - run: make lint
+      - run: make check-public
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The runner's own Homebrew would replace the one the check simulates.
+      - run: sudo mv /home/linuxbrew /home/linuxbrew.off || true
+      - run: make check-homebrew
+      - run: make check-install
+      - run: make check-plugins
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - run: bash scripts/check-profiles.sh --nix
+      - run: make check-hosts
+      - run: nix shell --inputs-from ./nix nixpkgs#chezmoi nixpkgs#ripgrep nixpkgs#jq -c make check-secure-repo
+
+  linux:
+    strategy:
+      matrix:
+        system: [x86_64-linux, aarch64-linux]
+        profile: [core, slim]
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - run: make vps-build DOTFILES_PROFILE=${{ matrix.profile }}
+      - run: nix shell --inputs-from ./nix nixpkgs#zsh nixpkgs#tmux nixpkgs#gitMinimal -c make check-shell
+
+  nixos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Build the host template
+        run: |
+          export DOTFILES_PRIVATE="$RUNNER_TEMP/private"
+          mkdir -p "$DOTFILES_PRIVATE/hosts"
+          cp nix/hosts/example.nix "$DOTFILES_PRIVATE/hosts/"
+          ssh-keygen -q -t ed25519 -N '' -C ci -f "$RUNNER_TEMP/key"
+          cp "$RUNNER_TEMP/key.pub" "$DOTFILES_PRIVATE/authorized_keys"
+          nix build --impure ./nix#nixosConfigurations.example.config.system.build.toplevel --no-link
+      - name: Boot the server modules in a VM
+        run: make check-nixos
+
+  darwin:
+    strategy:
+      matrix:
+        profile: [core, full]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - run: make darwin-build DOTFILES_PROFILE=${{ matrix.profile }}
+      - if: matrix.profile == 'full'
+        run: make check-mac-packages

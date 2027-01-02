@@ -1,12 +1,8 @@
-#! /bin/zsh
+# Aliases: plain, suffix (`file.md` opens it) and global (`cmd L` pipes to less).
 
-# Alias
-# ---
-#
-alias vim="nvim"
-alias dt="datree"
+alias vim="$EDITOR"
 alias df="df -h"
-alias grep="rg --color=auto"
+(( ! $+commands[rg] )) || alias grep="rg --color=auto"
 alias diff="diff --color=auto"
 
 # Suffix aliases
@@ -34,8 +30,6 @@ alias -g NUL=">/dev/null 2>&1"
 
 if command -v bat >/dev/null 2>&1; then
     alias cat="bat"
-else
-    alias cat="cat"
 fi
 
 if command -v eza >/dev/null 2>&1; then
@@ -51,9 +45,6 @@ else
     alias la='ls -lah --color=auto'
 fi
 
-# alias air='$(go env GOPATH)/bin/air'
-# alias swag='$(go env GOPATH)/bin/swag'
-
 [[ "$OSTYPE" != darwin* ]] || alias flushdns="sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"
 
 alias pnpmpublic="pnpm config set registry https://registry.npmjs.org/ && pnpm config get registry"
@@ -62,7 +53,6 @@ alias npmpublic="npm config set registry https://registry.npmjs.org/ && npm conf
 alias pnpmlocal="pnpm set registry http://localhost:4873; pnpm config get registry"
 alias npmlocal="npm set registry http://localhost:4873; npm config get registry && pnpmlocal"
 
-alias df='df -h'
 alias psaux='ps aux | grep -i'
 alias digs='dig +short'
 
@@ -72,50 +62,14 @@ alias gensalt32="xxd -g 2 -l 32 -p /dev/random | tr -d '\n'"
 alias gensalt16="xxd -g 2 -l 16 -p /dev/random | tr -d '\n'"
 alias gensalt8="xxd -g 2 -l 8 -p /dev/random | tr -d '\n'"
 
-codex-tmux-local() {
-  # use current folder name for a readable session label
-  local session="codex-${PWD##*/}"
-  OPENAI_BASE_URL=http://localhost:8787/v1 tmux new-session -A -s "$session" -c "$PWD" "codex"
-}
-
-codex-local() {
-  OPENAI_BASE_URL=http://localhost:8787/v1 codex
-}
-
-codex-tmux() {
-  # use current folder name for a readable session label
-  local session="codex-${PWD##*/}"
-  tmux new-session -A -s "$session" -c "$PWD" "codex"
-}
-
-copilot-tmux() {
-  # use current folder name for a readable session label
-  local session="copilot-${PWD##*/}"
-  tmux new-session -A -s "$session" -c "$PWD" "copilot"
-}
-
-claude-tmux-local() {
-  # use current folder name for a readable session label
-  local session="claude-${PWD##*/}"
-  ANTHROPIC_BASE_URL=http://localhost:8787 tmux new-session -A -s "$session" -c "$PWD" "claude"
-}
-
-claude-tmux() {
-  # use current folder name for a readable session label
-  local session="claude-${PWD##*/}"
-  tmux new-session -A -s "$session" -c "$PWD" "claude"
-}
-
+# Coding agents; the functions are in functions.zsh.
 alias vibecode="codex-tmux-local"
 alias vibecode-claude="claude-tmux-local"
 alias vibecode-claude-stable="claude-tmux"
 alias vibecode-codex="codex-tmux-local"
 alias vibecode-codex-stable="codex-tmux"
-alias codex-local="codex-local"
-
 
 alias k="kubectl"
 alias a="ansible"
 alias ap="ansible-playbook"
 alias lg="lazygit"
-# alias docker="podman"

@@ -2,7 +2,7 @@
   "name": "dotfiles bootstrap test",
   // Plain Ubuntu devcontainer base: has git/curl/sudo and a non-root
   // "vscode" user out of the box, nothing dotfiles-specific pre-installed.
-  // The point is to prove scripts/bootstrap.sh works end to end
+  // The point is to prove install.sh works end to end
   // (install Nix, clone/activate) on a box that starts from nothing, the
   // same way a fresh VPS would.
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
@@ -11,5 +11,5 @@
   // the tmux sessionizer.
   "workspaceMount": "source=${localWorkspaceFolder},target=/home/vscode/dotfiles,type=bind,consistency=cached",
   "workspaceFolder": "/home/vscode/dotfiles",
-  "postCreateCommand": "bash scripts/bootstrap.sh"
+  "postCreateCommand": "bash install.sh --yes"
 }

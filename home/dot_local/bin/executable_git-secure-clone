@@ -10,6 +10,7 @@ usage() {
   cat >&2 <<'EOF'
 git secure-clone https://host/owner/repo.git [name]
 secure-shell name [command ...]
+secure-audit name
 secure-codex name
 secure-stop name
 EOF
@@ -32,13 +33,94 @@ else
   shift
   case "$action" in
     secure-shell) ;;
-    secure-stop|secure-codex) (( $# == 0 )) || usage ;;
+    secure-stop|secure-codex|secure-audit) (( $# == 0 )) || usage ;;
     *) usage ;;
   esac
 fi
 [[ $project =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,54}[a-zA-Z0-9])?$ ]] ||
   fail 'Choose a name of 1–56 letters, digits or internal hyphens.'
 name=secure-$project
+
+# Runs in the guest. Reads the checkout and executes nothing from it.
+audit() {
+  title() { printf '\n== %s\n' "$1"; }
+  # Never cut silently: a repository could push the real finding below the limit.
+  none() {
+    tr -d '\000' | sed -E 's/[[:blank:]]{20,}/ [...] /g' | cut -c1-200 | awk '
+      NF && ++n <= 40
+      END { if (!n) print "nothing found"; if (n > 40) printf "... %d MORE LINES NOT SHOWN\n", n - 40 }'
+  }
+  # The explicit path matters: without one rg waits for stdin.
+  # --text: one NUL byte would otherwise hide the whole file as binary.
+  scan() { rg --text --hidden --no-ignore --no-config -g '!.git/' -g '!node_modules/' "$@" .; }
+  code() { scan -g '!*.lock' -g '!*lock.json' -g '!*lock.yaml' "$@"; }
+
+  title 'Runs by itself on install'
+  # One jq per file: it stops at the first malformed one.
+  { find . -name package.json -not -path '*/node_modules/*' -exec jq -r '
+      .scripts? | objects | to_entries[] |
+      select(.key | test("^(pre|post)?install$|^(pre|post)?prepare$|^prepublish")) |
+      "\(input_filename): \(.key) = \(.value)"' {} \; 2>&1
+    find . \( -name package-lock.json -o -name npm-shrinkwrap.json \) -not -path '*/node_modules/*' -exec jq -r '
+      .packages? | objects | to_entries[] | select(.value.hasInstallScript) |
+      "dependency with an install script: \(.key)"' {} \; 2>&1
+    # npm runs node-gyp for it without any script in package.json.
+    find . -name binding.gyp -not -path '*/node_modules/*'; } | none
+
+  title 'Runs by itself when opened or configured (read these first)'
+  { code -l 'folderOpen' -g '**/.vscode/*'
+    find . -path ./.git -prune -o \( -name .envrc -o -name .npmrc -o -name .pnpmfile.cjs -o -name .yarnrc.yml \
+      -o -name .husky -o -name .githooks -o -name .devcontainer -o -name .mcp.json -o -name .claude -o -name .cursor \
+      -o -name setup.py -o -name conftest.py -o -name build.rs \) -print; } | none
+
+  title 'Hidden code: off-screen text, very long lines, invisible direction marks'
+  { code -n -o '\S[ \t]{120,}\S.{0,80}'
+    code -l '^.{3000,}' -g '!*.min.*' -g '!*.{svg,map,json,csv}'
+    code -n -o '.{0,30}[\x{202A}-\x{202E}\x{2066}-\x{2069}].{0,30}'; } | none
+
+  title 'Dynamic code, shell commands and raw addresses'
+  code -n -o -g '!*.{md,min.js,map}' \
+    '.{0,60}(\beval\s*\(|new Function\s*\(|Function\.constructor|child_process|\batob\s*\(|fromCharCode|_0x[0-9a-f]{4,}|from\([^)]{0,80}(base64|hex)|b64decode|marshal\.loads|os\.system|subprocess\.|(curl|wget)[^\n|]*\|\s*(ba|z)?sh\b|https?://\d+\.\d+\.\d+\.\d+).{0,60}' | none
+
+  title 'Dependencies from outside the usual registries'
+  { find . -name package.json -not -path '*/node_modules/*' -exec jq -r '
+      [.dependencies?, .devDependencies?, .optionalDependencies?, .peerDependencies?,
+        .overrides?, .resolutions?, .pnpm?.overrides?] | .. | objects | to_entries[] |
+      select(.value | strings | test("[:/]") and (test("^(npm|workspace|catalog|link|portal):") | not)) |
+      "\(input_filename): \(.key) = \(.value)"' {} \; 2>&1
+    scan -n -o -P -g '{package-lock.json,npm-shrinkwrap.json,yarn.lock,pnpm-lock.yaml}' \
+      '(resolved"?:?\s*"?|tarball:\s*)(?!https://registry\.(npmjs\.org|yarnpkg\.com)/)[a-z+]+:[^",}]+'; } | none
+
+  title 'Compiled programs'
+  python3 -c '
+import os
+for d, n, f in os.walk("."):
+    n[:] = [x for x in n if x != ".git"]
+    for x in f:
+        p = os.path.join(d, x)
+        if os.path.isfile(p) and not os.path.islink(p):
+            with open(p, "rb") as h: m = h.read(4)
+            if m == b"\x7fELF" or m[:2] == b"MZ" or m in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"): print(ascii(p))' | none
+
+  title 'Known malicious (MAL-) and vulnerable dependencies'
+  local arch sha bin=$HOME/.cache/osv-scanner-2.8.1
+  case "$(uname -m)" in
+    aarch64) arch=arm64 sha=883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc ;;
+    *) arch=amd64 sha=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f ;;
+  esac
+  mkdir -p "${bin%/*}"
+  [[ -e $bin ]] || curl -sSfL -o "$bin" "https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_$arch"
+  echo "$sha  $bin" | sha256sum -c --quiet || { rm -f "$bin"; return 1; }
+  chmod +x "$bin"
+  # An explicit config stops the repository from hiding results with its own osv-scanner.toml.
+  : > "$bin.toml"
+  local status=0
+  "$bin" scan source -r --config "$bin.toml" --offline-vulnerabilities --download-offline-databases --no-resolve . 2>&1 |
+    cut -c1-220 || status=${PIPESTATUS[0]}
+  case $status in 0|1|128) ;; *) echo "osv-scanner failed: $status"; return 1 ;; esac
+
+  printf '\nA clean report does not prove that the code is safe. Run it only in this sandbox.\n'
+}
 workspace=/home/agent/workspace
 
 # Give every sbx invocation the same minimal host environment, including on resume.
@@ -92,6 +174,12 @@ case "$action" in
     workspace=$workspace/repo
     if (( $# == 0 )); then set -- bash; fi
     ;;
+  secure-audit)
+    workspace=$workspace/repo
+    # --norc: with a socket as stdin bash reads .bashrc even for -c, and code in the
+    # guest could have changed that file.
+    set -- bash --norc -c "set -o pipefail; $(declare -f audit); audit"
+    ;;
   secure-codex)
     workspace=$workspace/repo
     set -- codex --sandbox workspace-write --ask-for-approval on-request
@@ -99,12 +187,25 @@ case "$action" in
 esac
 
 tty_flag=
-if [[ $action != git-secure-clone && -t 0 && -t 1 ]]; then tty_flag=-it; fi
-sbx_local exec ${tty_flag:+"$tty_flag"} -w "$workspace" "$name" sh -c '
-  if [ -n "${SSH_AUTH_SOCK:-}" ]; then echo "Unexpected SSH forwarding" >&2; exit 1; fi
-  unset GH_TOKEN GITHUB_TOKEN
-  exec "$@"
-' sh "$@"
+if [[ $action != git-secure-clone && $action != secure-audit && -t 0 && -t 1 ]]; then
+  tty_flag=-it
+elif [[ $action == secure-shell ]]; then
+  tty_flag=-i # Pipes and redirections reach the command.
+fi
+guest() {
+  sbx_local exec ${tty_flag:+"$tty_flag"} -w "$workspace" "$name" sh -c '
+    if [ -n "${SSH_AUTH_SOCK:-}" ]; then echo "Unexpected SSH forwarding" >&2; exit 1; fi
+    unset GH_TOKEN GITHUB_TOKEN
+    exec "$@"
+  ' sh "$@"
+}
+if [[ $action == secure-audit ]]; then
+  # File names and code can carry terminal escape sequences that fake the report.
+  guest "$@" 2>&1 | LC_ALL=C tr -d '\000-\010\013-\037\177'
+else
+  guest "$@"
+fi
 if [[ $action == git-secure-clone ]]; then
-  printf 'Ready: secure-shell %s  |  secure-codex %s  |  secure-stop %s\n' "$project" "$project" "$project"
+  printf 'Ready: secure-audit %s  |  secure-shell %s  |  secure-codex %s  |  secure-stop %s\n' \
+    "$project" "$project" "$project" "$project"
 fi

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "${0##*/}:$LINENO: check failed" >&2' ERR
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 zsh_bin="$(command -v zsh)"
 target="$(mktemp -d)"
 export HOMEBREW_PREFIX="$target/brew"
+unset FZF_DEFAULT_COMMAND # The user's own shell exports it.
 trap 'rm -rf "$target"' EXIT
 mkdir -p "$target/.config/zsh" "$target/bin"
 cp "$repo/home/dot_zshenv" "$target/.zshenv"
@@ -20,8 +22,10 @@ done
 HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" TERM=xterm-ghostty "$zsh_bin" -d -i -c '
   [[ "$TERM" == xterm-ghostty ]] || { print -ru2 -- "Unexpected TERM: $TERM"; exit 1; }
   [[ "$PATH" == "$HOME/bin:"* ]] || exit 1
+  (( HISTSIZE == 50000 && SAVEHIST == 50000 )) || exit 1
   [[ "$EDITOR" == nano && "$VISUAL" == nano && "$aliases[vim]" == nano ]] || exit 1
   [[ "$saliases[md]" == cat && "$saliases[yaml]" == cat ]] || exit 1
+  (( ! $+aliases[grep] )) || exit 1
   (( ! $+aliases[flushdns] && ! $+galiases[C] )) || [[ "$OSTYPE" == darwin* ]] || exit 1
 ' > "$target/output" 2>&1 || { cat "$target/output"; exit 1; }
 [[ ! -e "$target/forbidden" ]] || { cat "$target/forbidden"; exit 1; }
@@ -37,7 +41,7 @@ cat > "$target/bin/codex" <<'EOF'
 [ "${CODEX_ENV_TEST:-missing}" = "$1" ] && [ "$2" = 'argument with spaces' ]
 EOF
 chmod +x "$target/bin/codex"
-HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" CODEX_ENV_TEST= "$zsh_bin" -d -i -c '
+HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" CODEX_ENV_TEST='' "$zsh_bin" -d -i -c '
   unset CODEX_HOME
   [[ -z "$CODEX_ENV_TEST" ]] || exit 1
   codex default "argument with spaces" || exit 1
@@ -64,6 +68,17 @@ HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" HOMEBREW_PREFIX=
   [[ -z "${CODEX_ENV_TEST:-}" ]] || exit 1
 ' > "$target/output" 2>&1 || { cat "$target/output"; exit 1; }
 echo 'macOS AI CLIs: Brew precedence, argument forwarding and scoped Codex env'
+
+# A running tmux server ignores its clients' environment: the proxy URL needs -e.
+printf '#!/bin/sh\necho "$*" >> "$HOME/tmux.log"\n' > "$target/bin/tmux"
+chmod +x "$target/bin/tmux"
+(cd "$target" && HOME="$target" ZDOTDIR="$target/.config/zsh" PATH="$target/bin" "$zsh_bin" -d -i -c 'claude-tmux; claude-tmux-local' > "$target/output" 2>&1) ||
+  { cat "$target/output"; exit 1; }
+name="${target##*/}"
+grep -q "^new-session -A -s claude-$name -c [^ ]* claude$" "$target/tmux.log"
+grep -q "^new-session -A -s claude-local-$name -c [^ ]* -e ANTHROPIC_BASE_URL=http://localhost:8787 claude$" "$target/tmux.log"
+rm "$target/bin/tmux"
+echo 'agents in tmux: session names and proxy environment'
 
 # Login shells may initialize an installed brew, but must not invoke installers.
 cat > "$target/bin/brew" <<'EOF'
@@ -160,6 +175,7 @@ for tools in slim core; do
     else
       [[ "$EDITOR" == nano && "$aliases[vim]" == nano ]] || exit 1
       [[ "$_FZF_PREVIEW_CMD" == "cat {}" ]] || exit 1
+      (( ! $+FZF_DEFAULT_COMMAND )) || exit 1 # fd is absent too.
     fi
     eval "${_FZF_PREVIEW_CMD//\{\}/\"file with spaces\"}"
   ' > "$target/output" 2>&1 || { cat "$target/output"; exit 1; }
@@ -187,6 +203,8 @@ for tools in slim core; do
   fi
 done
 [[ "$(GIT_CONFIG_GLOBAL="$repo/home/dot_gitconfig" GIT_CONFIG_NOSYSTEM=1 "$git_bin" config filter.lfs.required)" = true ]]
+# A fixed key would make ssh warn on every machine that does not have it.
+[[ -z "$(cd "$target" && GIT_CONFIG_GLOBAL="$repo/home/dot_gitconfig" GIT_CONFIG_NOSYSTEM=1 "$git_bin" config core.sshCommand || true)" ]]
 # Required LFS filters must reject checkout when git-lfs is absent.
 ln -s /bin/sh "$target/bin/sh"
 "$git_bin" init -q "$target/lfs"
