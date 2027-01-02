@@ -65,7 +65,7 @@ for os in Linux Darwin; do
       args=()
       [[ -z "$mode" ]] || args=("$mode")
       env -u DOTFILES_PROFILE HOME="$target/home" PATH="$target/bin:$PATH" PROFILE_TEST_OS="$os" \
-        DOTFILES_DIR="$target/repo" "${profile_env[@]}" bash "$repo/scripts/bootstrap.sh" "${args[@]}" > "$target/output"
+        DOTFILES_DIR="$target/repo" "${profile_env[@]}" bash "$repo/install.sh" "${args[@]}" > "$target/output"
       if [[ "$os" = Linux ]]; then
         grep -q "vps@x86_64-linux$suffix --impure" "$BOOTSTRAP_TEST_LOG"
         if [[ "$profile" = core && -z "$mode" ]]; then
@@ -110,7 +110,7 @@ for os in Linux Darwin; do
   [[ "$os" != Darwin ]] || rejected=slim
   for profile in "$rejected" invalid; do
     : > "$BOOTSTRAP_TEST_LOG"
-    if PATH="$target/bin:$PATH" PROFILE_TEST_OS="$os" DOTFILES_PROFILE="$profile" bash "$repo/scripts/bootstrap.sh" > "$target/output" 2>&1; then
+    if PATH="$target/bin:$PATH" PROFILE_TEST_OS="$os" DOTFILES_PROFILE="$profile" bash "$repo/install.sh" > "$target/output" 2>&1; then
       echo "$os bootstrap $profile profile unexpectedly accepted" >&2
       exit 1
     fi

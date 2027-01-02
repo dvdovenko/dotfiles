@@ -6,7 +6,7 @@ target=$(mktemp -d)
 trap 'rm -rf "$target"' EXIT
 export HOME="$target" PATH="$target/bin:$PATH" SSH_AUTH_SOCK=/host/ssh-agent
 mkdir "$target/bin"
-cp -P "${1:?pass the bin directory from a temporary chezmoi apply}"/{git-secure-clone,secure-shell,secure-codex,secure-stop} "$target/bin/"
+cp -P "${1:?pass the bin directory from a temporary chezmoi apply}"/{git-secure-clone,secure-shell,secure-audit,secure-codex,secure-stop} "$target/bin/"
 cat > "$target/bin/sbx" <<'STUB'
 #!/bin/bash
 set -eu
@@ -31,6 +31,7 @@ case $1 in
       *'git -c credential.helper= -c http.followRedirects=false clone --no-recurse-submodules -- https://github.com/example/app.git repo') ;;
       *'codex --sandbox workspace-write --ask-for-approval on-request') ;;
       *'sh printf '*|*'sh true') exec "$@" ;;
+      *'; audit') cd "$HOME/bait" && exec "$@" ;;
       *) exit 12 ;;
     esac ;;
   stop) [[ $2 == secure-app ]] ;;
@@ -51,6 +52,25 @@ git secure-clone https://github.com/example/app.git
 [[ $(secure-shell app printf '<%s>' 'a b' '$(false)') == '<a b><$(false)>' ]]
 secure-codex app
 secure-stop app
+
+# The audit must report every bait, and must not pass escape sequences on.
+mkdir -p "$target/bait/.vscode"
+printf '#!/bin/sh\nfor a; do case $a in */osv-scanner-*) printf "#!/bin/sh\\necho SCANNED\\n" > "$a" ;; esac; done\n' > "$target/bin/curl"
+printf '#!/bin/sh\nexit 0\n' > "$target/bin/sha256sum"
+chmod +x "$target/bin/curl" "$target/bin/sha256sum"
+(
+  cd "$target/bait"
+  echo '{"scripts":{"postinstall":"echo BAIT1"}}' > package.json
+  echo '{"packages":{"node_modules/BAIT2":{"resolved":"https://example.com/BAIT3.tgz","hasInstallScript":true}}}' > package-lock.json
+  echo '{"runOn":"folderOpen"}' > .vscode/tasks.json
+  printf 'const a = 1;%200sBAIT4()\neval(atob("BAIT5"))\n' '' > a.js
+  printf '\177ELF' > "$(printf 'BAIT6\033[2J')"
+)
+report=$(secure-audit app) || { echo "$report" >&2; exit 1; }
+for bait in BAIT1 BAIT2 BAIT3 .vscode/tasks.json BAIT4 BAIT5 BAIT6 SCANNED; do
+  [[ $report == *"$bait"* ]] || { echo "secure-audit missed $bait" >&2; exit 1; }
+done
+[[ $report != *$'\033'* ]]
 touch "$target/forwarded"
 reject secure-shell app true
 rm "$target/forwarded"
@@ -64,4 +84,4 @@ rm "$target/secret"
 echo /fixed/socket > "$target/socket"
 reject git secure-clone https://github.com/example/app.git
 if grep -Eq '^(create|exec) ' "$target/log"; then exit 1; fi
-echo 'secure repo: Git dispatch, argument handling, Codex flags, mount, credential and SSH checks passed'
+echo 'secure repo: Git dispatch, argument handling, audit, Codex flags, mount, credential and SSH checks passed'

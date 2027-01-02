@@ -1,5 +1,5 @@
 {
-  description = "Danylo's nix-darwin + home-manager config";
+  description = "Danylo's NixOS + nix-darwin + home-manager config";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -9,10 +9,17 @@
 
     home-manager.url = "github:nix-community/home-manager";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
+
+    disko.url = "github:nix-community/disko";
+    disko.inputs.nixpkgs.follows = "nixpkgs";
+
+    sops-nix.url = "github:Mic92/sops-nix";
+    sops-nix.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { nixpkgs, nix-darwin, home-manager, ... }:
+  outputs = inputs@{ nixpkgs, nix-darwin, home-manager, disko, sops-nix, ... }:
   let
+    inherit (nixpkgs) lib;
     hostname = "danylo-mbp";
     username = "danylo";
     system = "aarch64-darwin";
@@ -51,8 +58,33 @@
       ];
     };
 
+    # NixOS servers: every ./hosts/<name>.nix becomes nixosConfigurations.<name>.
+    # `inputs` lets a host run an application straight from its own flake.
+    nixosArgs = { inherit inputs username; };
+    nixosModules = [
+      disko.nixosModules.disko
+      sops-nix.nixosModules.sops
+      ./nixos
+    ];
+    hosts = map (lib.removeSuffix ".nix")
+      (lib.filter (lib.hasSuffix ".nix") (lib.attrNames (builtins.readDir ./hosts)));
+    mkNixos = name: lib.nixosSystem {
+      specialArgs = nixosArgs;
+      modules = nixosModules ++ [ ./hosts/${name}.nix { networking.hostName = name; } ];
+    };
+
   in
   {
+    nixosConfigurations = lib.genAttrs hosts mkNixos;
+
+    checks = lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
+      server = import ./tests/server.nix {
+        pkgs = nixpkgs.legacyPackages.${system};
+        specialArgs = nixosArgs;
+        modules = nixosModules;
+      };
+    });
+
     darwinConfigurations = {
       ${hostname} = mkDarwin "core";
       "${hostname}-full" = mkDarwin "full";

@@ -3,7 +3,7 @@
 # Alias
 # ---
 #
-alias vim="nvim"
+alias vim="$EDITOR"
 alias dt="datree"
 alias df="df -h"
 alias grep="rg --color=auto"

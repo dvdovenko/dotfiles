@@ -26,7 +26,7 @@ with pkgs; if profile == "slim" then [
   just
   go-task
   ncdu
-  htop
+  btop
 
   # shell/CLI ergonomics
   ripgrep

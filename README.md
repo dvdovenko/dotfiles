@@ -1,44 +1,84 @@
 # dotfiles
 
-Nix installs packages and applies system settings. [chezmoi](https://www.chezmoi.io/)
-installs the files in `home/` into `$HOME`. The same repository supports the
-`danylo-mbp` macOS flake and standalone Home Manager on Linux.
+One repository for every machine: NixOS servers, macOS, and Ubuntu/Debian.
+Nix installs packages and system settings. [chezmoi](https://www.chezmoi.io/)
+installs the files in `home/` into `$HOME`.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dvdovenko/dotfiles/main/install.sh | bash
+```
+
+With an existing checkout, run `./install.sh`. A menu offers what fits the machine:
+
+| Machine | What it gets | Without the menu |
+| --- | --- | --- |
+| macOS (`danylo-mbp`) | nix-darwin, Homebrew, dotfiles | `./install.sh --profile core` or `full` |
+| Ubuntu/Debian | Home Manager, dotfiles; `core` adds Linuxbrew | `./install.sh --profile slim` or `core` |
+| New server over SSH | NixOS, **erases the server's disk** | `./install.sh --host web1 --target root@IP` |
+| NixOS from this repository | its own host configuration | `./install.sh --yes` |
+
+`--yes` takes the defaults without questions (`slim` on Linux, `core` on macOS),
+`--nix-only` skips dotfiles and plugins. `DOTFILES_PROFILE` also selects the profile;
+`DOTFILES_DIR` (default `~/dotfiles`) and `DOTFILES_REPO` select the checkout.
+`scripts/bootstrap.sh` still works and equals `install.sh --yes`.
+
+## NixOS servers
+
+```sh
+./install.sh --host web1 --target root@IP   # Once. Run it from the Mac.
+make secrets HOST=web1 TARGET=danylo@IP     # Optional: create or edit encrypted secrets
+make deploy HOST=web1 TARGET=danylo@IP      # After every change
+make rollback HOST=web1 TARGET=danylo@IP    # Return to the previous generation
+```
+
+With a `Host web1` entry in `~/.ssh/config`, or Tailscale, `TARGET` is not needed.
+
+The installer reads the architecture and disk from the server, creates
+`nix/hosts/web1.nix`, and checks the configuration. It erases the disk only after you
+type the host name. The server needs 1.5 GB of RAM for the installation. Its addresses
+must come from DHCP; otherwise add them to the host file first.
+
+Each server has key-only SSH, a firewall, weekly garbage collection and the same
+packages and dotfiles as the other machines. Applications run as sandboxed systemd
+services, without Docker. Add the application's flake to `inputs` in `nix/flake.nix`:
+
+```nix
+# nix/hosts/web1.nix
+{ inputs, lib, ... }:
+{
+  # ...generated settings...
+  services.tailscale.enable = true;
+  dotfiles.cloudflareTunnel = "<tunnel UUID>";
+  dotfiles.apps.blog = {
+    command = lib.getExe inputs.blog.packages.x86_64-linux.default;
+    port = 3000;                 # The app must listen on $HOST:$PORT.
+    domain = "blog.example.com"; # Public, through the tunnel.
+    secretEnv = true;            # Variables from the `blog-env` secret.
+  };
+}
+```
+
+To release a new version: `nix flake update blog --flake ./nix`, then `make deploy`.
+See [nix/README.md](nix/README.md#nixos-servers) for secrets, Tailscale and DNS.
 
 ## Layout
 
-- `nix/`: nix-darwin, Home Manager, and shared CLI packages, including chezmoi.
+- `install.sh`: the installer for all machines.
+- `nix/`: NixOS, nix-darwin, Home Manager, and shared CLI packages.
+- `nix/hosts/`: one file per NixOS server.
 - `home/`: chezmoi source for zsh, tmux, Starship, Git, and Neovim.
-- `scripts/bootstrap.sh`: installs Nix (and Homebrew on macOS) if needed, activates the appropriate
-  flake target, and applies chezmoi.
 
 chezmoi copies tracked config files into `$HOME`. oh-my-zsh, the zsh plugin
-loader, TPM, and Neovim keep their existing plugin managers. Bootstrap installs
-plugins explicitly with `scripts/install-plugins.sh`; shell startup never installs
+loader, TPM, and Neovim keep their existing plugin managers. The installer runs
+`scripts/install-plugins.sh`; shell startup never installs
 tools or clones repositories. Neovim plugins install on the first `nvim` launch
 through lazy.nvim; use `make nvim-plugins-install` to install them in advance. Local Git
 identities in `~/.config/git/conf.d/*.gitconfig`, plugin clones, histories, and
 caches stay outside chezmoi's source state.
 
-## Install
-
-On a fresh macOS or Linux machine:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/dvdovenko/dotfiles/main/scripts/bootstrap.sh | bash
-```
-
-With an existing checkout:
-
-```sh
-./scripts/bootstrap.sh
-```
-
-The default checkout is `~/dotfiles`. `DOTFILES_DIR` and `DOTFILES_REPO` can
-override it. The macOS Nix target is specific to `danylo-mbp`; the Linux target
-uses the current user and detects x86_64 or aarch64.
-
-Linux accepts `DOTFILES_PROFILE=slim|core`, with `slim` as the default.
-macOS accepts `core|full`, with `core` as the default.
+## Profiles
 
 | Profile | Packages |
 | --- | --- |
@@ -46,9 +86,9 @@ macOS accepts `core|full`, with `core` as the default.
 | `core` | Current CLI tools, Neovim/NvChad, Git LFS and Devbox |
 | `full` | Core plus credential tools, standalone runtimes and build tools |
 
-Use `DOTFILES_PROFILE=core ./scripts/bootstrap.sh` or
+Use `./install.sh --profile core` or
 `make vps-switch DOTFILES_PROFILE=core` for a Linux development environment with Linuxbrew and its Brewfile packages.
-On macOS, use `DOTFILES_PROFILE=full ./scripts/bootstrap.sh` or
+On macOS, use `./install.sh --profile full` or
 `make darwin-build DOTFILES_PROFILE=full` for the full setup.
 Unsupported profiles fail before bootstrap installs packages or updates the checkout.
 Projects can supply runtimes through Devbox or devcontainers.
@@ -67,7 +107,7 @@ without `git-lfs` fails explicitly. Existing personal `.vimrc` and
 Install the stages separately from the repository root:
 
 ```sh
-./scripts/bootstrap.sh --nix-only  # First install: Nix and its configuration
+./install.sh --yes --nix-only    # First install: Nix and its configuration
 make nix-install                 # Activate Nix with Nix already installed
 make dotfiles-apply              # Apply config files with chezmoi installed
 make plugins-install            # Install shell and tmux plugins explicitly
@@ -169,6 +209,21 @@ changing it; the zsh function is only for CLI launches. MCP forwarding still
 depends on each server's `config.toml` settings. See the
 [official desktop environment guidance](https://help.openai.com/en/articles/20001253-configure-codex-with-amazon-bedrock).
 
+## Security checks of your own servers
+
+Scan only servers you own, and start with a test environment. The checks run at
+a low rate and do not exploit, load or guess passwords. They need Nix, and `web`
+needs Docker.
+
+```sh
+scripts/security-scan.sh ports 203.0.113.10        # repeat with the Tailscale address
+scripts/security-scan.sh web https://qa.example.com
+scripts/security-scan.sh image traefik:v3.7.23
+scripts/security-scan.sh deps ~/Developer/project
+```
+
+UDP ports, logged-in pages and access between users need a manual check.
+
 ## Isolated repositories on macOS
 
 Use [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/usage/) for a
@@ -178,6 +233,8 @@ including Homebrew tap trust. chezmoi installs the commands in `~/.local/bin`.
 
 ```sh
 git secure-clone https://github.com/octocat/Hello-World.git demo
+secure-audit demo         # report on install hooks, hidden code and dependencies
+make secure-nix NAME=demo # optional: slim Nix profile and dotfiles, about a minute
 secure-shell demo git status
 secure-shell demo         # interactive Bash in /home/agent/workspace/repo
 secure-codex demo         # interactive Codex in the same checkout
@@ -190,6 +247,19 @@ is called `secure-demo` in `sbx ls`. Inspect it with `sbx inspect secure-demo`
 and check egress rules with `sbx policy ls secure-demo --wide`. A failed clone
 can leave a sandbox behind. Removing it with `sbx rm secure-demo` permanently
 deletes guest files, including unpushed changes.
+
+`make secure-nix` copies the tracked dotfiles into the guest and activates the
+`slim` profile there; use `secure-shell demo zsh` afterwards. Secrets, hosts and
+SSH keys are not copied. That sandbox keeps access to the Nix cache and installer.
+
+`secure-audit` reads the checkout and executes nothing from it. It lists code
+that runs on install or when an editor opens the folder, off-screen and
+obfuscated code, dynamic execution, compiled files, unusual dependency sources,
+and known malicious or vulnerable dependencies. A clean report does not prove
+that a repository is safe: open and run it only in the sandbox.
+
+The sandbox suits unknown repositories. Do not run known malware in it: use a
+separate disposable server without Tailscale, credentials or access to your network.
 
 The wrapper creates a Docker Codex kit with 2 CPUs and 4 GiB, without a host
 workspace, shared skills or MCP servers. Git clones over HTTPS in the guest
@@ -223,7 +293,7 @@ docker run --rm -it -v "$PWD:/app" -w /app node:24-alpine sh
 ## Update
 
 After pulling the repository, run `make darwin-switch` on this Mac or
-`make vps-switch` on Linux. Both commands switch Nix first, then apply chezmoi.
+`make vps-switch` on Ubuntu/Debian. NixOS servers use `make deploy`. The first two commands switch Nix first, then apply chezmoi.
 For config-only changes, use `make dotfiles-apply`. Preview with `chezmoi diff`
 and check pending changes with `chezmoi status`.
 

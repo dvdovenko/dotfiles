@@ -8,14 +8,36 @@ $(error $(PROFILE_OS) supports only DOTFILES_PROFILE: $(SUPPORTED_PROFILES))
 endif
 PROFILE_SUFFIX := $(if $(filter core,$(DOTFILES_PROFILE)),,-$(DOTFILES_PROFILE))
 
-.PHONY: bootstrap nix-install nvim-plugins-install plugins-install check-shell check-homebrew check-profiles brew-install brew-bundle brew-check darwin-bootstrap darwin-switch darwin-nix-switch darwin-build vps-switch vps-nix-switch vps-build dotfiles-apply
+.PHONY: install secure-nix bootstrap deploy rollback secrets check-nixos nix-install nvim-plugins-install plugins-install check-shell check-homebrew check-install check-profiles brew-install brew-bundle brew-check darwin-bootstrap darwin-switch darwin-nix-switch darwin-build vps-switch vps-nix-switch vps-build dotfiles-apply
 
-# OS/arch-detecting bootstrap: installs Nix if missing, clones this repo if
-# missing, and runs the right first-time switch for the current machine.
-# Safe to also curl-pipe on a fresh box before this repo is even cloned —
-# see scripts/bootstrap.sh.
+# Menu for this machine or a remote NixOS server; see install.sh.
+install:
+	./install.sh
+
+# The same without questions, using the platform's default profile.
 bootstrap:
-	./scripts/bootstrap.sh
+	./install.sh --yes
+
+# NixOS servers from nix/hosts. TARGET is the SSH address, HOST by default.
+# The server builds its own system, so this works from macOS too.
+TARGET ?= $(HOST)
+NIX := nix --extra-experimental-features "nix-command flakes"
+REBUILD := $(NIX) run --inputs-from "path:$(CURDIR)/nix" nixpkgs\#nixos-rebuild-ng --
+require-host = $(if $(HOST),,$(error Pass HOST=<name of a file in nix/hosts>))
+
+deploy:
+	$(require-host)$(REBUILD) switch --flake "$(CURDIR)/nix#$(HOST)" --target-host "$(TARGET)" --build-host "$(TARGET)" --elevate sudo
+
+# Return to the previous generation.
+rollback:
+	$(require-host)$(REBUILD) switch --rollback --target-host "$(TARGET)" --elevate sudo
+
+secrets:
+	$(require-host)./scripts/secrets.sh "$(HOST)" "$(TARGET)"
+
+# Boots the server configuration in a VM; needs Linux.
+check-nixos:
+	$(NIX) build -L --no-link "$(CURDIR)/nix#checks.$(VPS_ARCH)-linux.server"
 
 # One-time: installs nix-darwin itself and activates this config. Requires
 # Nix to already be installed (see nix/README.md).
@@ -71,11 +93,18 @@ plugins-install:
 nvim-plugins-install:
 	nvim --headless '+Lazy! install' +qa
 
+# Slim Nix profile and dotfiles inside a git secure-clone sandbox.
+secure-nix:
+	bash scripts/secure-nix.sh "$(NAME)"
+
 check-shell:
 	bash scripts/check-shell.sh
 
 check-homebrew:
 	bash scripts/check-homebrew.sh
+
+check-install:
+	python3 scripts/check-install.py
 
 check-profiles:
 	bash scripts/check-profiles.sh
