@@ -15,7 +15,6 @@ pkgs.testers.runNixOSTest {
     imports = modules;
     dotfiles.disk = "/dev/vda";
     users.users.admin.openssh.authorizedKeys.keys = [ "ssh-ed25519 test" ];
-    environment.systemPackages = [ pkgs.python3 ];
     services.tailscale.enable = true;
 
     dotfiles.apps = {

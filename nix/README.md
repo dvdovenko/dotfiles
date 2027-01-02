@@ -11,6 +11,11 @@ Nix owns packages and system settings. [chezmoi](https://www.chezmoi.io/) owns t
 | [`shared/`](shared) | The CLI package list for all of them | |
 | [`tests/`](tests) | A VM test of the server modules | `checks.<system>.server` |
 
+Servers use the stable release `nixos-26.11`; the other machines follow `nixpkgs-unstable`, so the same tool
+can be a little older on a server. A release gets security fixes for about seven months. To move to the next
+one, change `nixpkgs-stable` in `flake.nix` and `stateVersion` in `hosts/example.nix`. Existing servers keep
+their own `stateVersion`.
+
 `make update` raises `flake.lock` and the commits of the zsh and tmux plugins. Dependabot also opens a monthly
 pull request for `flake.lock`. Servers get these security fixes only after `make deploy`.
 
